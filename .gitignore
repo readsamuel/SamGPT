@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# Model checkpoints and weights
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+checkpoints/
+
+# Training data (keep data out of Git: download or generate it with a script)
+data/
+*.txt
+!requirements*.txt
+
+# Training outputs
+runs/
+logs/
+wandb/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
