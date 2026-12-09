@@ -5,7 +5,8 @@ Everything is plain JSON under one folder (default qwen/data/, which git and ./r
     data/facts.json                    [{"id": 3, "text": "The user's name is Sam.", "added": "2026-12-09 18:20"}, ...]
     data/conversations/<id>.json       {"id", "title", "created", "updated", "messages": [...]}
 
-Facts go into the system prompt on every turn. After each reply the server asks the
+Facts go into the system prompt on every turn: all of them while there are few, otherwise
+only the ones most related to the message (select_facts, using relevance.FactRanker). After each reply the server asks the
 model whether the user said anything worth remembering (extraction_messages), and
 saves what it finds. The user can also manage facts directly (/remember, /forget).
 """
@@ -49,8 +50,9 @@ def _norm(text: str) -> str:
 
 
 class Memory:
-    def __init__(self, root: str | Path = "data"):
+    def __init__(self, root: str | Path = "data", ranker=None):
         self.root = Path(root)
+        self.ranker = ranker  # a relevance.FactRanker, or None to fall back to the newest facts
         self.convo_dir = self.root / "conversations"
         self.convo_dir.mkdir(parents=True, exist_ok=True)
         self.facts_path = self.root / "facts.json"
@@ -85,17 +87,28 @@ class Memory:
             _write_json(self.facts_path, kept)
             return True
 
-    def system_prompt(self, base: str = BASE_PROMPT) -> str:
-        """The assistant's instructions: base prompt, today's date and time, and everything remembered."""
-        lines = [base, "", f"Current date and time: {datetime.now().strftime('%A %d %B %Y, %H:%M')}."]
+    def select_facts(self, query: str, limit: int = 30) -> list[dict]:
+        """Up to `limit` facts for the prompt: all of them if they fit, else the most relevant to `query`."""
         facts = self.facts()
+        if limit <= 0 or len(facts) <= limit:
+            return facts
+        if self.ranker is not None and query.strip():
+            return self.ranker.rank(query, facts, limit)
+        return facts[-limit:]
+
+    def system_prompt(self, base: str = BASE_PROMPT, facts: list[dict] | None = None) -> str:
+        """The assistant's instructions: base prompt, today's date and time, and what it remembers
+        (the given facts, or all of them)."""
+        lines = [base, "", f"Current date and time: {datetime.now().strftime('%A %d %B %Y, %H:%M')}."]
+        facts = self.facts() if facts is None else facts
         if facts:
             lines += ["", "What you know about the user:"] + [f"- {f['text']}" for f in facts]
         return "\n".join(lines)
 
     # ---- fact extraction (run by the server with the model) ----
-    def extraction_messages(self, user_text: str) -> list[dict]:
-        known = "\n".join(f"- {f['text']}" for f in self.facts()) or "(none yet)"
+    def extraction_messages(self, user_text: str, limit: int = 30) -> list[dict]:
+        # Show the model the known facts closest to the message, so it can skip ones it already has.
+        known = "\n".join(f"- {f['text']}" for f in self.select_facts(user_text, limit)) or "(none yet)"
         return [{"role": "system", "content": EXTRACT_INSTRUCTIONS},
                 {"role": "user", "content": f"Known facts:\n{known}\n\nUser's latest message:\n{user_text}"}]
 

@@ -11,6 +11,7 @@ It needs a CUDA GPU.
 | `serve_qwen.py` | Keeps the model loaded on the GPU and serves it over HTTP: an OpenAI-compatible API plus a personal-assistant API with memory |
 | `assistant.py` | Chat with the assistant: remembers facts about you, saves conversations and searches the web when it needs to |
 | `memory.py` | The assistant's long-term memory (facts and conversations, as JSON in `data/`) |
+| `relevance.py` | Picks the remembered facts most related to each message once there are too many to include them all |
 | `tools.py` | Tools the assistant can use to look things up: web search, reading a page, Wikipedia |
 | `qwen_model.py` | Shared code: load the model in 4-bit, stream replies, split thinking from the answer |
 | `chat_qwen.py` | Standalone chat that loads the model itself (no server, no memory) |
@@ -57,6 +58,12 @@ today's date. After each reply the server asks the model whether your message co
 remembering (a name, preference, project, person…) and saves it, shown as `(remembered #n: …)`.
 Conversations are saved and resumed, so nothing is lost when the server restarts. Everything is plain JSON
 in `data/` (`facts.json` and `conversations/`), which you can read or edit, and which git and `./remote` ignore.
+
+Up to 30 facts are included in full (`--max-facts`). Beyond that, a small embedding model
+([bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5), 33M parameters, on the CPU, ~7 ms) picks the 30 most
+related to your message and the one before it. It matches by meaning, so "what should I get my dog?" finds
+"The user has a dog called Biscuit." It won't make indirect connections, though: a restaurant question won't
+reliably bring up a peanut allergy, so raise `--max-facts` if you'd rather it always saw more.
 
 The model never changes: it "remembers" only what's put back into its prompt. Long conversations are trimmed
 to the newest messages that fit in `--max-context` tokens (default 16,384).
