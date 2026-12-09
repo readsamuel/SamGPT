@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# remote — write code on the Mac, run it on the GPU PC, watch it from here.
+#
+# Jobs run inside tmux on the PC, so they keep going if the Mac sleeps,
+# moves networks, or VSCode drops its connection.
+#
+#   ./remote check                test connection, show GPU + tmux + rsync availability
+#
+#   Connection: `windows-pc` in ~/.ssh/config = OpenSSH inside WSL (port 2222, key only).
+#   Fallback `windows-pc-win` = Windows OpenSSH (port 22); logging in there also starts WSL.
+#
+#   ./remote push [--delete]      upload code (Mac -> PC). --delete also removes files deleted locally
+#   ./remote pull-code            download code (PC -> Mac); for the initial import
+#   ./remote pull [path]          download outputs (default: logs/) from the PC
+#   ./remote run NAME -- CMD...   push, then start CMD on the PC in tmux session NAME
+#   ./remote logs NAME [-n N]     follow the job's log (Ctrl-C stops watching, NOT the job)
+#   ./remote attach NAME          attach to the live tmux session (detach: Ctrl-b then d)
+#   ./remote status               list jobs + GPU usage
+#   ./remote stop NAME            stop a job (Ctrl-C in its session, then kill)
+#   ./remote gpu                  live nvidia-smi (Ctrl-C to exit)
+#   ./remote tb [PORT]            tunnel TensorBoard from the PC to http://localhost:PORT
+#   ./remote shell                open a shell in the project folder on the PC
+#   ./remote exec CMD...          run a one-off command in the project folder on the PC
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=remote.conf
+source "$HERE/remote.conf"
+
+SSH_OPTS=(-o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=10)
+
+die() { echo "error: $*" >&2; exit 1; }
+q() { printf '%q ' "$@"; }                       # shell-quote args for the remote side
+# rsh [-t] CMD... : run CMD on the PC (-t = interactive terminal). /usr/lib/wsl/lib holds nvidia-smi.
+rsh() {
+  local tty=-T; [[ ${1:-} == -t ]] && { tty=-t; shift; }
+  ssh "${SSH_OPTS[@]}" "$tty" "$REMOTE_HOST" "export PATH=/usr/lib/wsl/lib:\$PATH;" "$@"
+}
+# Run a command in the project dir on the PC, with the env setup applied.
+rexec() { rsh "cd $(q "$REMOTE_DIR") && ${REMOTE_ENV_SETUP:-true} && $*"; }
+
+RSYNC=(rsync -az --human-readable -e "ssh ${SSH_OPTS[*]}")
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  check)
+    rsh 'echo "host: $(hostname)  user: $(whoami)  home: $HOME"; uname -sr;
+         for t in tmux rsync nvidia-smi python3; do printf "%-11s %s\n" "$t" "$(command -v $t || echo MISSING)"; done;
+         nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv,noheader 2>/dev/null || true'
+    ;;
+
+  push)
+    extra=(--itemize-changes); [[ ${1:-} == --delete ]] && extra+=(--delete)
+    rsh "mkdir -p $(q "$REMOTE_DIR")"
+    out=$("${RSYNC[@]}" "${extra[@]}" --exclude-from="$HERE/.syncignore" "$HERE/" "$REMOTE_HOST:$REMOTE_DIR/") \
+      || die "rsync failed: $out"
+    printf '%s\n' "$out" | grep -v '^\.d' | grep . || echo "(no changes)"
+    echo "pushed -> $REMOTE_HOST:$REMOTE_DIR"
+    ;;
+
+  pull-code)
+    "${RSYNC[@]}" --include=/.git/ --include=/.git/** --exclude-from="$HERE/.syncignore" --exclude=/remote --exclude=/remote.conf --exclude=/.syncignore \
+      "$REMOTE_HOST:$REMOTE_DIR/" "$HERE/" -v | tail -n 3
+    ;;
+
+  pull)
+    path="${1:-logs}"
+    mkdir -p "$HERE/$(dirname "$path")"
+    "${RSYNC[@]}" -v "$REMOTE_HOST:$REMOTE_DIR/$path" "$HERE/$(dirname "$path")/" | tail -n 3
+    ;;
+
+  run)
+    name="${1:-}"; shift || true
+    [[ -n $name && ${1:-} == -- ]] || die "usage: ./remote run NAME -- CMD..."
+    shift
+    (( $# )) || die "no command given"
+    if rsh "tmux has-session -t $(q "$name") 2>/dev/null"; then
+      die "job '$name' is already running (./remote logs $name, or ./remote stop $name)"
+    fi
+    "$0" push
+    log="logs/$name.log"
+    # The job script is sent base64-encoded so no quoting survives two shells.
+    job=$(cat <<EOF
+cd $(q "$REMOTE_DIR")
+${REMOTE_ENV_SETUP:-true} || { echo "REMOTE_ENV_SETUP failed"; exit 1; }
+export PYTHONUNBUFFERED=1
+echo "=== [\$(date '+%F %T')] start: $(q "$@" | sed 's/[$`"\\]/\\&/g')"
+$(q "$@")
+rc=\$?
+echo "=== [\$(date '+%F %T')] finished, exit code \$rc"
+exit \$rc
+EOF
+)
+    b64=$(printf '%s\n' "$job" | base64 | tr -d '\n')
+    rsh "cd $(q "$REMOTE_DIR") && mkdir -p logs && echo $b64 | base64 -d > logs/.$name.sh && \
+tmux new-session -d -s $(q "$name") -x 220 -y 50 \"bash -c 'bash logs/.$name.sh 2>&1 | tee -a $log; exit \\\${PIPESTATUS[0]}'\" \\; \
+set-option -t $(q "$name") remain-on-exit on >/dev/null"
+    echo "started '$name' on $REMOTE_HOST — log: $REMOTE_DIR/$log"
+    echo "follow it with: ./remote logs $name"
+    ;;
+
+  logs)
+    name="${1:-}"; [[ -n $name ]] || die "usage: ./remote logs NAME [-n LINES]"
+    n=50; [[ ${2:-} == -n ]] && n="${3:-50}"
+    rsh -t "tail -n $n -F $(q "$REMOTE_DIR/logs/$name.log")"
+    ;;
+
+  attach)
+    name="${1:-}"; [[ -n $name ]] || die "usage: ./remote attach NAME"
+    rsh -t "tmux attach -t $(q "$name")"
+    ;;
+
+  status)
+    rsh "echo '--- jobs (tmux) ---';
+         jobs=\$(tmux list-sessions -F '#{session_name}  started #{t:session_created}  #{?pane_dead,FINISHED (exit #{pane_dead_status}),running}' 2>/dev/null);
+         [ -n \"\$jobs\" ] && echo \"\$jobs\" | sed 's/^/  /' || echo '  (none)';
+         echo '--- GPU ---';
+         nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader 2>/dev/null | sed 's/^/  /'"
+    ;;
+
+  stop)
+    name="${1:-}"; [[ -n $name ]] || die "usage: ./remote stop NAME"
+    rsh "tmux send-keys -t $(q "$name") C-c 2>/dev/null; sleep 3; tmux kill-session -t $(q "$name") 2>/dev/null && echo 'stopped $name' || echo 'no such job: $name'"
+    ;;
+
+  gpu)
+    rsh -t 'watch -n 1 nvidia-smi'
+    ;;
+
+  tb)
+    port="${1:-6006}"
+    echo "TensorBoard at http://localhost:$port  (Ctrl-C to close the tunnel)"
+    echo "(start it on the PC first, e.g.: ./remote run tb -- tensorboard --logdir runs --port $port)"
+    ssh "${SSH_OPTS[@]}" -N -L "$port:localhost:$port" "$REMOTE_HOST"
+    ;;
+
+  shell)
+    rsh -t "cd $(q "$REMOTE_DIR") && exec \$SHELL -l"
+    ;;
+
+  exec)
+    (( $# )) || die "usage: ./remote exec CMD..."
+    rexec "$(q "$@")"
+    ;;
+
+  help|-h|--help|*)
+    sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
+    ;;
+esac

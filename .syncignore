@@ -1,0 +1,24 @@
+# Paths NOT copied by ./remote push / pull-code (rsync exclude patterns).
+# Excluded paths on the PC are also safe from `push --delete`.
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+venv/
+.git/
+.vscode-server/
+.ipynb_checkpoints/
+logs/
+runs/
+wandb/
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+data/
+out/
+.env
+# compat symlink on the PC (SamGPT/SamGPT -> SamGPT) while old processes finish
+/SamGPT
