@@ -1,0 +1,8 @@
+# Qwen3.5-9B in 4-bit; needs a CUDA GPU
+torch==2.15.0
+transformers==5.27.0
+accelerate==1.16.0
+bitsandbytes==0.50.2
+# web tools for the assistant (tools.py)
+ddgs==9.16.1
+trafilatura==2.4.0

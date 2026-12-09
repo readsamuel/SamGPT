@@ -4,6 +4,9 @@
 # Jobs run inside tmux on the PC, so they keep going if the Mac sleeps,
 # moves networks, or VSCode drops its connection.
 #
+# Run it from a subfolder to work there on the PC too, e.g. from samgpt/:
+#   ../remote run chat -- python chat.py out/small-chat     (runs in ~/SamGPT/samgpt)
+#
 #   ./remote check                test connection, show GPU + tmux + rsync availability
 #
 #   Connection: `windows-pc` in ~/.ssh/config = OpenSSH inside WSL (port 2222, key only).
@@ -27,6 +30,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=remote.conf
 source "$HERE/remote.conf"
 
+# Commands run in the PC folder matching where you are here: run ../remote from samgpt/
+# and they run in $REMOTE_DIR/samgpt. Job logs always go to $REMOTE_DIR/logs.
+REL=""
+case "$PWD/" in "$HERE"/*) REL="${PWD#"$HERE"}"; REL="${REL#/}" ;; esac
+WORKDIR="$REMOTE_DIR${REL:+/$REL}"
+
 SSH_OPTS=(-o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=10)
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -40,7 +49,7 @@ rsh() {
 # Interactive (-t) when run from a terminal, so programs like chat.py can read input.
 rexec() {
   local t=(); [[ -t 0 && -t 1 ]] && t=(-t)
-  rsh ${t[@]+"${t[@]}"} "cd $(q "$REMOTE_DIR") && ${REMOTE_ENV_SETUP:-true} && $*"
+  rsh ${t[@]+"${t[@]}"} "cd $(q "$WORKDIR") && ${REMOTE_ENV_SETUP:-true} && $*"
 }
 
 RSYNC=(rsync -az --human-readable -e "ssh ${SSH_OPTS[*]}")
@@ -85,7 +94,7 @@ case "$cmd" in
     log="logs/$name.log"
     # The job script is sent base64-encoded so no quoting survives two shells.
     job=$(cat <<EOF
-cd $(q "$REMOTE_DIR")
+cd $(q "$WORKDIR")
 ${REMOTE_ENV_SETUP:-true} || { echo "REMOTE_ENV_SETUP failed"; exit 1; }
 export PYTHONUNBUFFERED=1
 echo "=== [\$(date '+%F %T')] start: $(q "$@" | sed 's/[$`"\\]/\\&/g')"
@@ -99,7 +108,7 @@ EOF
     rsh "cd $(q "$REMOTE_DIR") && mkdir -p logs && echo $b64 | base64 -d > logs/.$name.sh && \
 tmux new-session -d -s $(q "$name") -x 220 -y 50 \"bash -c 'bash logs/.$name.sh 2>&1 | tee -a $log; exit \\\${PIPESTATUS[0]}'\" \\; \
 set-option -t $(q "$name") remain-on-exit on >/dev/null"
-    echo "started '$name' on $REMOTE_HOST — log: $REMOTE_DIR/$log"
+    echo "started '$name' on $REMOTE_HOST in $WORKDIR — log: $REMOTE_DIR/$log"
     echo "follow it with: ./remote logs $name"
     ;;
 
@@ -139,7 +148,7 @@ set-option -t $(q "$name") remain-on-exit on >/dev/null"
     ;;
 
   shell)
-    rsh -t "cd $(q "$REMOTE_DIR") && exec \$SHELL -l"
+    rsh -t "cd $(q "$WORKDIR") && exec \$SHELL -l"
     ;;
 
   exec)
