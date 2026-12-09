@@ -1,5 +1,8 @@
 """Chat with your personal assistant: a client for serve_qwen.py (start the server first).
 
+It can search the web, read pages and look things up on Wikipedia when it needs to;
+lookups are shown in grey as it makes them.
+
 Usage:
     python assistant.py                    # continue the most recent conversation
     python assistant.py --new              # start a fresh one
@@ -41,7 +44,7 @@ class Client:
             return json.load(r)
 
     def chat(self, message: str, conversation_id: str | None, think: bool):
-        """Yield the server's events: start, reasoning, content, done, remembered."""
+        """Yield the server's events: start, reasoning, content, tool, tool_result, done, remembered."""
         with self.request("POST", "/assistant/chat",
                           {"message": message, "conversation_id": conversation_id, "think": think}) as r:
             for line in r:
@@ -53,7 +56,7 @@ class Client:
 def send(client: Client, text: str, convo_id: str | None, think: bool) -> str | None:
     """Send one message and print the streamed reply. Returns the conversation id."""
     print(f"{GREEN}assistant>{RESET} ", end="", flush=True)
-    reasoning = False
+    reasoning, at_line_start = False, False
     for ev in client.chat(text, convo_id, think):
         if ev["type"] == "start":
             convo_id = ev["conversation_id"]
@@ -64,10 +67,21 @@ def send(client: Client, text: str, convo_id: str | None, think: bool) -> str | 
             if reasoning:
                 print("\n")
                 reasoning = False
+            if at_line_start:
+                ev["text"] = ev["text"].lstrip("\n")
             print(ev["text"], end="", flush=True)
+            at_line_start = at_line_start and not ev["text"]
+        elif ev["type"] == "tool":  # the assistant is looking something up
+            if reasoning:
+                reasoning = False
+            print(("" if at_line_start else "\n") + f"{GREY}({ev['description']}){RESET}", flush=True)
+            at_line_start = True
+        elif ev["type"] == "tool_result" and ev.get("error"):
+            print(f"{GREY}(that didn't work; trying something else){RESET}", flush=True)
         elif ev["type"] == "done":
             s = ev["stats"]
-            print(f"\n{GREY}[{s.get('completion_tokens')} tokens, {s.get('tokens_per_second')} tok/s]{RESET}")
+            used = f", {s['tool_calls']} lookups" if s.get("tool_calls") else ""
+            print(f"\n{GREY}[{s.get('completion_tokens')} tokens, {s.get('tokens_per_second')} tok/s{used}]{RESET}")
         elif ev["type"] == "remembered" and ev["facts"]:
             for f in ev["facts"]:
                 print(f"{GREY}(remembered #{f['id']}: {f['text']}){RESET}")

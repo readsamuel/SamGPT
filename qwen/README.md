@@ -9,8 +9,9 @@ It needs a CUDA GPU.
 | File | What it does |
 |---|---|
 | `serve_qwen.py` | Keeps the model loaded on the GPU and serves it over HTTP: an OpenAI-compatible API plus a personal-assistant API with memory |
-| `assistant.py` | Chat with the assistant: remembers facts about you and saves conversations |
+| `assistant.py` | Chat with the assistant: remembers facts about you, saves conversations and searches the web when it needs to |
 | `memory.py` | The assistant's long-term memory (facts and conversations, as JSON in `data/`) |
+| `tools.py` | Tools the assistant can use to look things up: web search, reading a page, Wikipedia |
 | `qwen_model.py` | Shared code: load the model in 4-bit, stream replies, split thinking from the answer |
 | `chat_qwen.py` | Standalone chat that loads the model itself (no server, no memory) |
 | `requirements.txt` | Python packages for this project |
@@ -59,6 +60,26 @@ in `data/` (`facts.json` and `conversations/`), which you can read or edit, and 
 
 The model never changes: it "remembers" only what's put back into its prompt. Long conversations are trimmed
 to the newest messages that fit in `--max-context` tokens (default 16,384).
+
+**Looking things up:** the model's own knowledge stops well before today, so it can use three tools:
+
+| Tool | What it does |
+|---|---|
+| `web_search` | Searches the web (DuckDuckGo's `ddgs` library, no account needed) and gets titles, URLs and snippets |
+| `read_webpage` | Reads the main text of a page, e.g. a search result (first 6,000 characters) |
+| `wikipedia` | The introduction of the best-matching English Wikipedia article |
+
+The model decides when to use them: questions about recent or uncertain things trigger a lookup, shown in grey
+as `(searching the web: …)`, and the answer ends with the URLs it used. Everyday chat and things it knows
+well don't. It can make up to 4 rounds of lookups per message (`--max-tool-rounds`). Turn them off with
+`--no-tools`. Search results are what the model reads, so check important facts against the sources.
+
+`ddgs` scrapes public search engines and tries several in turn, but a quick burst of searches can still get
+rate-limited. For more reliable search, get a [Brave Search API](https://brave.com/search/api/) key and start the
+server with `BRAVE_API_KEY=... python serve_qwen.py`.
+
+Searches go to outside services, so the assistant is told not to put your personal details (name, location…)
+into them unless you ask it to.
 
 **Other tools** can use `http://127.0.0.1:8000/v1/chat/completions`, an OpenAI-compatible endpoint
 (no memory; `"stream": true` and `"chat_template_kwargs": {"enable_thinking": true}` supported).

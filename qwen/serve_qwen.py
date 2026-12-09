@@ -11,8 +11,8 @@ Endpoints:
     GET  /health                             model, VRAM, status
     POST /v1/chat/completions                OpenAI-compatible chat (stateless; "stream": true supported)
     GET  /v1/models
-    POST /assistant/chat                     {"message", "conversation_id"?, "think"?}: streamed (SSE) reply
-                                             with memory and a saved conversation
+    POST /assistant/chat                     {"message", "conversation_id"?, "think"?, "tools"?}: streamed
+                                             (SSE) reply with memory, web tools and a saved conversation
     GET  /assistant/memory                   remembered facts
     POST /assistant/memory                   {"text"}: remember a fact
     DELETE /assistant/memory/<id>            forget a fact
@@ -32,9 +32,39 @@ from urllib.parse import parse_qs, urlparse
 import torch
 
 import qwen_model
+import tools
 from memory import Memory
 
 STATE: dict = {}  # model, tokenizer, memory, args: set in main()
+
+
+class ToolCallHider:
+    """Passes streamed answer text through, but holds back everything from "<tool_call>" on.
+
+    The tool-call tags are ordinary text to the tokenizer, so they arrive in the stream;
+    a few characters are held back in case a chunk ends partway through the tag.
+    """
+    TAG = "<tool_call>"
+
+    def __init__(self):
+        self.buf, self.hit, self.started_round = "", False, False
+
+    def feed(self, text: str) -> str:
+        if self.hit:
+            return ""
+        self.buf += text
+        i = self.buf.find(self.TAG)
+        if i != -1:
+            out, self.buf, self.hit = self.buf[:i].rstrip(), "", True
+            return out
+        keep = next((k for k in range(min(len(self.TAG) - 1, len(self.buf)), 0, -1)
+                     if self.buf.endswith(self.TAG[:k])), 0)
+        out, self.buf = self.buf[:len(self.buf) - keep], self.buf[len(self.buf) - keep:]
+        return out
+
+    def flush(self) -> str:
+        out, self.buf = ("" if self.hit else self.buf), ""
+        return out
 
 
 def sse(handler: BaseHTTPRequestHandler, obj) -> None:
@@ -146,29 +176,68 @@ class Handler(BaseHTTPRequestHandler):
                         "usage": {"prompt_tokens": stats.get("prompt_tokens"),
                                   "completion_tokens": stats.get("completion_tokens")}})
 
-    # ---- assistant chat (memory + saved conversations) ----
+    # ---- assistant chat (memory + saved conversations + tools) ----
     def assistant_chat(self, body: dict) -> None:
         model, tok, mem, args = STATE["model"], STATE["tokenizer"], STATE["memory"], STATE["args"]
         text = (body.get("message") or "").strip()
         if not text:
             return self.send_json({"error": "empty message"}, 400)
         think = bool(body.get("think", False))
+        use_tools = args.tools and body.get("tools", True)
+        schemas = tools.TOOL_SCHEMAS if use_tools else None
         convo = mem.load_conversation(body.get("conversation_id") or mem.new_conversation())
         convo["messages"].append({"role": "user", "content": text})
-        prompt = [{"role": "system", "content": mem.system_prompt()}] + convo["messages"]
-        prompt = qwen_model.fit_messages(tok, prompt, args.max_context, think)
+        system = mem.system_prompt() + ("\n\n" + tools.TOOL_GUIDANCE if use_tools else "")
+        prompt = [{"role": "system", "content": system}] + convo["messages"]
+        prompt = qwen_model.fit_messages(tok, prompt, args.max_context, think, schemas)
 
         self.start_stream()
         sse(self, {"type": "start", "conversation_id": convo["id"]})
-        stats: dict = {}
-        answer = []
-        for kind, piece in qwen_model.generate(model, tok, prompt, think=think, stats=stats):
-            if kind == "content":
-                answer.append(piece)
-            sse(self, {"type": kind, "text": piece})
+        totals = {"prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0, "tool_calls": 0}
+        answer: list[str] = []
+        # Generate; if the model asks for tools, run them, add the results and generate again.
+        for round_no in range(args.max_tool_rounds + 1):
+            stats: dict = {}
+            raw, hide = [], ToolCallHider()
+            last_round = round_no == args.max_tool_rounds
+            for kind, piece in qwen_model.generate(model, tok, prompt, think=think, stats=stats, tools=schemas):
+                if kind == "reasoning":
+                    sse(self, {"type": "reasoning", "text": piece})
+                    continue
+                raw.append(piece)
+                shown = hide.feed(piece) if use_tools else piece
+                if shown:
+                    if answer and not hide.started_round:
+                        shown = "\n\n" + shown.lstrip("\n")  # separate from text before an earlier tool call
+                    hide.started_round = True
+                    answer.append(shown)
+                    sse(self, {"type": "content", "text": shown})
+            if tail := hide.flush():
+                answer.append(tail)
+                sse(self, {"type": "content", "text": tail})
+            for key in ("prompt_tokens", "completion_tokens", "seconds"):
+                totals[key] += stats.get(key, 0)
+            before, calls = tools.parse_tool_calls("".join(raw)) if use_tools else ("", [])
+            if not calls or last_round:
+                break
+            prompt.append({"role": "assistant", "content": before, "tool_calls": [
+                {"type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}} for c in calls]})
+            for call in calls:
+                sse(self, {"type": "tool", "name": call["name"], "arguments": call["arguments"],
+                           "description": tools.describe(call["name"], call["arguments"])})
+                t0 = time.time()
+                result = tools.run_tool(call["name"], call["arguments"])
+                print(f"tool {call['name']} {json.dumps(call['arguments'], ensure_ascii=False)} -> "
+                      f"{len(result)} chars in {time.time() - t0:.1f}s", flush=True)
+                sse(self, {"type": "tool_result", "name": call["name"], "chars": len(result),
+                           "error": result.startswith("Error:")})
+                prompt.append({"role": "tool", "content": result})
+                totals["tool_calls"] += 1
+        totals["seconds"] = round(totals["seconds"], 2)
+        totals["tokens_per_second"] = round(totals["completion_tokens"] / max(totals["seconds"], 1e-6), 1)
         convo["messages"].append({"role": "assistant", "content": "".join(answer).strip()})
         mem.save_conversation(convo)
-        sse(self, {"type": "done", "stats": stats})
+        sse(self, {"type": "done", "stats": totals})
 
         # Afterwards, look for lasting facts in what the user said (the reply is already shown).
         if args.auto_memory:
@@ -193,6 +262,10 @@ def main() -> None:
                         help="max prompt tokens; older turns are dropped beyond this")
     parser.add_argument("--no-auto-memory", dest="auto_memory", action="store_false",
                         help="don't extract facts from messages automatically")
+    parser.add_argument("--no-tools", dest="tools", action="store_false",
+                        help="don't let the assistant search the web")
+    parser.add_argument("--max-tool-rounds", type=int, default=4,
+                        help="most rounds of tool calls per message (default 4)")
     args = parser.parse_args()
 
     print(f"loading {args.model} in {args.bits}-bit...", flush=True)

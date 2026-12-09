@@ -42,17 +42,18 @@ def stop_ids(tokenizer) -> list[int]:
     return sorted(i for i in ids if i is not None and i >= 0)
 
 
-def count_tokens(tokenizer, messages: list[dict], think: bool = False) -> int:
-    ids = tokenizer.apply_chat_template(messages, add_generation_prompt=True, enable_thinking=think,
-                                        tokenize=True)
+def count_tokens(tokenizer, messages: list[dict], think: bool = False, tools: list | None = None) -> int:
+    ids = tokenizer.apply_chat_template(messages, tools=tools, add_generation_prompt=True,
+                                        enable_thinking=think, tokenize=True)
     return len(ids["input_ids"] if isinstance(ids, dict) else ids)
 
 
-def fit_messages(tokenizer, messages: list[dict], max_tokens: int, think: bool = False) -> list[dict]:
+def fit_messages(tokenizer, messages: list[dict], max_tokens: int, think: bool = False,
+                 tools: list | None = None) -> list[dict]:
     """Drop the oldest turns (keeping any system message and the latest message) until the prompt fits."""
     system = messages[:1] if messages and messages[0]["role"] == "system" else []
     turns = messages[len(system):]
-    while len(turns) > 1 and count_tokens(tokenizer, system + turns, think) > max_tokens:
+    while len(turns) > 1 and count_tokens(tokenizer, system + turns, think, tools) > max_tokens:
         turns = turns[1:]
     return system + turns
 
@@ -68,19 +69,21 @@ class _StopFlag(StoppingCriteria):
 
 
 def generate(model, tokenizer, messages: list[dict], think: bool = False, max_new_tokens: int | None = None,
-             temperature: float | None = None, stats: dict | None = None) -> Iterator[tuple[str, str]]:
+             temperature: float | None = None, stats: dict | None = None,
+             tools: list | None = None) -> Iterator[tuple[str, str]]:
     """Stream a reply as ("reasoning" | "content", text) pieces, using Qwen's recommended sampling.
 
     Holds gpu_lock for the whole generation, and stops generating if the caller stops
     reading. If `stats` is given, it's filled with prompt_tokens, completion_tokens,
-    seconds and tokens_per_second at the end.
+    seconds and tokens_per_second at the end. `tools` (JSON schemas) are described to the
+    model in the system prompt; it may then reply with <tool_call> blocks (see tools.py).
     """
     temperature = temperature if temperature is not None else (0.6 if think else 0.7)
     top_p = 0.95 if think else 0.8
     max_new_tokens = max_new_tokens or (4096 if think else 1024)
     with gpu_lock:
-        inputs = tokenizer.apply_chat_template(messages, add_generation_prompt=True, enable_thinking=think,
-                                               return_tensors="pt", return_dict=True).to(model.device)
+        inputs = tokenizer.apply_chat_template(messages, tools=tools, add_generation_prompt=True,
+                                               enable_thinking=think, return_tensors="pt", return_dict=True).to(model.device)
         streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
         stop = threading.Event()
         kwargs = dict(**inputs, max_new_tokens=max_new_tokens, do_sample=temperature > 0,
