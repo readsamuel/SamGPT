@@ -1,5 +1,3 @@
-# Python 3.13
-torch==2.15.0
-datasets==5.2.0
-numpy==2.5.5
-tiktoken==0.14.0
+# Everything: SamGPT plus the Qwen comparison. Or install one folder's requirements.txt.
+-r samgpt/requirements.txt
+-r qwen/requirements.txt
