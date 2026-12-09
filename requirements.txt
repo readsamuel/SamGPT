@@ -1,3 +1,0 @@
-# Everything: SamGPT plus the Qwen comparison. Or install one folder's requirements.txt.
--r samgpt/requirements.txt
--r qwen/requirements.txt

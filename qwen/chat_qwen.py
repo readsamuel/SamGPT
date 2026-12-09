@@ -1,4 +1,4 @@
-"""Chat with Qwen3.5-9B (an open 9B-parameter model) on a 12 GB GPU, for comparison with SamGPT.
+"""Chat with Qwen3.5-9B (an open 9B-parameter model) locally on a 12 GB GPU.
 
 The full model is ~19 GB in bf16, so it's loaded in 4-bit (NF4) with bitsandbytes:
 about 7 GB of VRAM. The first run downloads it into ~/.cache/huggingface.
