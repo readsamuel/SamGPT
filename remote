@@ -37,7 +37,11 @@ rsh() {
   ssh "${SSH_OPTS[@]}" "$tty" "$REMOTE_HOST" "export PATH=/usr/lib/wsl/lib:\$PATH;" "$@"
 }
 # Run a command in the project dir on the PC, with the env setup applied.
-rexec() { rsh "cd $(q "$REMOTE_DIR") && ${REMOTE_ENV_SETUP:-true} && $*"; }
+# Interactive (-t) when run from a terminal, so programs like chat.py can read input.
+rexec() {
+  local t=(); [[ -t 0 && -t 1 ]] && t=(-t)
+  rsh ${t[@]+"${t[@]}"} "cd $(q "$REMOTE_DIR") && ${REMOTE_ENV_SETUP:-true} && $*"
+}
 
 RSYNC=(rsync -az --human-readable -e "ssh ${SSH_OPTS[*]}")
 

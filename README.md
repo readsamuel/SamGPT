@@ -12,7 +12,12 @@ training uses bf16 mixed precision, gradient accumulation and a cosine learning-
 | `model.py` | The GPT model |
 | `train.py` | Trains a model from a config; saves checkpoints and supports resuming |
 | `sample.py` | Generates text from a trained model |
-| `configs/` | Model sizes: `tiny` (Mac test), `small` (~51M), `gpt2` (~124M) |
+| `prepare_chat.py` | Downloads smol-smoltalk conversations and tokenizes them into `data/chat/` |
+| `finetune.py` | Chat fine-tunes a trained model, training only on the assistant's replies |
+| `chat.py` | Talk to a chat fine-tuned model, interactively or one question at a time |
+| `chat_format.py` | The conversation format (special `<\|user\|>`, `<\|assistant\|>`, `<\|end\|>` tokens) |
+| `configs/` | Model sizes: `tiny` (Mac test), `small` (~51M), `gpt2` (~124M); `small_chat` for fine-tuning |
+| `remote` | Develop on the Mac, run on the PC: `./remote run`, `./remote logs`, `./remote status` |
 
 ## Configs
 
@@ -84,7 +89,25 @@ Mac steps inside WSL with the Linux CUDA build of PyTorch. The NVIDIA Windows dr
 - **Moving models between machines:** `data/` and `out/` are ignored by Git. Copy checkpoints
   across directly, or upload them to the Hugging Face Hub.
 
-## Next steps
+## Chat fine-tuning
 
-This trains a **base model**: it continues text rather than answering questions.
-Chat fine-tuning on [SmolTalk](https://huggingface.co/datasets/HuggingFaceTB/smoltalk) comes next.
+`train.py` makes a **base model**: it continues text rather than answering questions.
+Fine-tuning on conversations from [smol-smoltalk](https://huggingface.co/datasets/HuggingFaceTB/smol-smoltalk)
+teaches it to reply as an assistant and to stop when it's done.
+
+```bash
+python prepare_chat.py                        # ~1 GB download; ~415M tokens in data/chat/
+python finetune.py configs/small_chat.py      # one epoch from out/small/best.pt, ~2 h on an RTX 3060
+python chat.py out/small-chat                 # talk to it (/reset, /quit)
+python chat.py out/small-chat "What causes the seasons?"
+```
+
+- **Format:** each message is wrapped in special tokens, e.g.
+  `<|user|>Hi<|end|><|assistant|>Hello!<|end|>`. They use spare ids (50257-50260) in the padded
+  vocabulary, so the model's shape doesn't change.
+- **Only replies are trained on:** user and system text is masked out of the loss, so the model learns
+  to answer, not to ask. Chat losses are therefore lower than pretraining losses and not comparable with them.
+- **Lower learning rate** (2e-4 against 1e-3) so fine-tuning doesn't wipe out what pretraining learned.
+- **Quality:** fine-tuning changes how the model behaves, not what it knows. A 51M model will answer
+  in the right shape but often get facts wrong; fine-tune `configs/gpt2.py` for better answers
+  (copy `small_chat.py` and point `init_from` at `out/gpt2/best.pt`).
