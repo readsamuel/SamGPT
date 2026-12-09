@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, urlparse
 import torch
 
 import qwen_model
+import relevance
 import tools
 from memory import Memory
 
@@ -187,13 +188,18 @@ class Handler(BaseHTTPRequestHandler):
         schemas = tools.TOOL_SCHEMAS if use_tools else None
         convo = mem.load_conversation(body.get("conversation_id") or mem.new_conversation())
         convo["messages"].append({"role": "user", "content": text})
-        system = mem.system_prompt() + ("\n\n" + tools.TOOL_GUIDANCE if use_tools else "")
+        # Pick the facts to include using this message and the previous one (for follow-ups like "what about her?").
+        earlier = [m["content"] for m in convo["messages"][:-1] if m["role"] == "user"][-1:]
+        facts = mem.select_facts("\n".join(earlier + [text]), args.max_facts)
+        print(f"using {len(facts)} of {len(mem.facts())} remembered facts", flush=True)
+        system = mem.system_prompt(facts=facts) + ("\n\n" + tools.TOOL_GUIDANCE if use_tools else "")
         prompt = [{"role": "system", "content": system}] + convo["messages"]
         prompt = qwen_model.fit_messages(tok, prompt, args.max_context, think, schemas)
 
         self.start_stream()
         sse(self, {"type": "start", "conversation_id": convo["id"]})
-        totals = {"prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0, "tool_calls": 0}
+        totals = {"prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0, "tool_calls": 0,
+                  "facts_used": len(facts), "facts_total": len(mem.facts())}
         answer: list[str] = []
         # Generate; if the model asks for tools, run them, add the results and generate again.
         for round_no in range(args.max_tool_rounds + 1):
@@ -242,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
         # Afterwards, look for lasting facts in what the user said (the reply is already shown).
         if args.auto_memory:
             try:
-                reply = qwen_model.complete(model, tok, mem.extraction_messages(text), temperature=0,
+                reply = qwen_model.complete(model, tok, mem.extraction_messages(text, args.max_facts), temperature=0,
                                             max_new_tokens=200)
                 added = [f for f in (mem.add_fact(s) for s in mem.parse_facts(reply)) if f]
             except Exception:
@@ -262,6 +268,10 @@ def main() -> None:
                         help="max prompt tokens; older turns are dropped beyond this")
     parser.add_argument("--no-auto-memory", dest="auto_memory", action="store_false",
                         help="don't extract facts from messages automatically")
+    parser.add_argument("--max-facts", type=int, default=30,
+                        help="most remembered facts per prompt; beyond this the most relevant are picked (0 = all)")
+    parser.add_argument("--embed-model", default=relevance.DEFAULT_EMBED_MODEL,
+                        help="small embedding model that scores facts for relevance (runs on the CPU)")
     parser.add_argument("--no-tools", dest="tools", action="store_false",
                         help="don't let the assistant search the web")
     parser.add_argument("--max-tool-rounds", type=int, default=4,
@@ -272,7 +282,12 @@ def main() -> None:
     t0 = time.time()
     model, tokenizer = qwen_model.load(args.model, args.bits)
     print(f"loaded in {time.time() - t0:.0f}s, {torch.cuda.memory_allocated() / 1e9:.1f} GB on the GPU", flush=True)
-    STATE.update(model=model, tokenizer=tokenizer, memory=Memory(args.data), args=args)
+    try:
+        ranker = relevance.FactRanker(args.embed_model)
+    except Exception as e:  # e.g. offline on first run: fall back to the newest facts
+        print(f"couldn't load {args.embed_model} ({e}); over --max-facts, the newest facts will be used", flush=True)
+        ranker = None
+    STATE.update(model=model, tokenizer=tokenizer, memory=Memory(args.data, ranker), args=args)
 
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"serving on http://{args.host}:{args.port} (memory in {args.data}/)", flush=True)
