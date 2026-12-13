@@ -1,12 +1,13 @@
 # Workspace
 
-Two separate projects, developed on a Mac and run on a Windows PC with an RTX 3060 (12 GB) under WSL.
+Three separate projects, developed on a Mac and run on a Windows PC with an RTX 3060 (12 GB) under WSL.
 Each has its own README and `requirements.txt`, and its commands are run from inside its folder.
 
 | Folder | Project |
 |---|---|
 | [`samgpt/`](samgpt/README.md) | SamGPT: a small GPT language model trained from scratch, then chat fine-tuned |
 | [`qwen/`](qwen/README.md) | Qwen3.5-9B: an open 9B model run locally in 4-bit |
+| [`qwen4/`](qwen4/README.md) | Qwen4-35B-A3B (abliterated): a 35B mixture-of-experts model in 4-bit GGUF, split across GPU and RAM |
 
 ## Working from the Mac with `./remote`
 

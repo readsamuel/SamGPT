@@ -1,0 +1,4 @@
+# Huihui-Qwen4-35B-A3B-abliterated via llama.cpp; build llama-cpp-python with CUDA (see README)
+llama-cpp-python  # built from main with CUDA by build_llama_cpp.sh
+huggingface_hub
+jinja2
