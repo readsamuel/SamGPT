@@ -16,6 +16,7 @@ checkpoints/
 *.pth
 *.ckpt
 *.safetensors
+*.gguf
 *.bin
 data/
 out/

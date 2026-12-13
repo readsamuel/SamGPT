@@ -10,6 +10,7 @@ venv/
 *.pth
 *.ckpt
 *.safetensors
+*.gguf
 checkpoints/
 
 # Training data (keep data out of Git: download or generate it with a script)
