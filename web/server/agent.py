@@ -19,7 +19,7 @@ import uuid
 from pathlib import Path
 from typing import AsyncIterator
 
-from server import sandbox, store
+from server import webtools, sandbox, store
 
 RUNS = store.DATA / "agent" / "runs"
 RUNS.mkdir(parents=True, exist_ok=True)
@@ -36,6 +36,8 @@ def sandbox_mode(spec: dict) -> str:
 
 # ---- tools ----
 def tools_for(mode: str) -> list[dict]:
+    """The sandbox tools, plus the web tools for models that may use the web. Both depend only on the
+    registry: "workspace" mode and web access are both for models registered as not abliterated."""
     where = ("/work is the user's agent workspace and you can create and change files there; /scratch is "
              "temporary." if mode == "workspace" else
              "/work is the user's agent workspace and is READ-ONLY for you; write only under /scratch (or /tmp), "
@@ -62,7 +64,10 @@ def tools_for(mode: str) -> list[dict]:
          "description": "Create or overwrite a text file. " + where,
          "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
                         "required": ["path", "content"]}},
-    ]
+    ] + ([{"name": s["function"]["name"], "needs_approval": False, "web": True,
+           "description": s["function"]["description"] + " Runs on the server, not in the sandbox: only the text "
+                          "comes back.", "parameters": s["function"]["parameters"]}
+          for s in webtools.schemas()] if mode == "workspace" else [])
 
 
 LIST_PY = r'''
@@ -86,7 +91,12 @@ WRITE_PY = ("import sys, os; p = sys.argv[1]; d = os.path.dirname(p); d and os.m
 
 
 async def run_tool(mode: str, run_id: str, name: str, args: dict) -> dict:
-    """Every tool, even reading, runs inside the sandbox, so its mounts decide what's reachable."""
+    """Every file or code tool, even reading, runs inside the sandbox, so its mounts decide what's reachable.
+    Web tools run on the server (webtools: public internet only) and only for models allowed the web."""
+    if name in webtools.TOOLS and mode == "workspace":
+        r = await webtools.run(name, args)
+        return {"exit_code": 0 if r["ok"] else 1, "output": r["text"], "seconds": r.get("seconds", 0),
+                "timed_out": False, "truncated": False, "sources": r.get("sources", [])}
     if name == "run_python":
         return await sandbox.run(mode, run_id, ["python", "-"], stdin=str(args.get("code", "")))
     if name == "run_shell":
@@ -143,7 +153,10 @@ def system_prompt(identity: str, mode: str, task: str) -> str:
         "- The person may decline a tool call; then find another way or explain what you need.\n"
         "- When you're done, reply WITHOUT any tool call: give the final answer clearly, with any results, "
         "and mention files you created.\n"
-        f"- The sandbox has no internet and none of the user's personal files. "
+        + ("- You can look things up on the internet with web_search, read_webpage and weather. They run outside the "
+         "sandbox, so code you run still has no internet: fetch with the tools, then pass what you need into code. "
+         "Never put the user's personal details into a search.\n" if mode == "workspace" else "")
+        + f"- The sandbox has no internet and none of the user's personal files. "
         + ("You may change files in /work." if mode == "workspace" else
            "You can't change any file on the user's computer: /work is read-only, and /scratch and /tmp are "
            "wiped when the task ends, so put results in your final answer.")

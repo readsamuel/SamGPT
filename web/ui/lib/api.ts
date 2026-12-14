@@ -48,6 +48,7 @@ export interface ModelInfo {
   id: string; name: string; tagline: string; backend: string; project: string; description: string;
   params: string; quant: string; est_vram_gb: number; est_ram_gb: number;
   reasoning: string[]; default_reasoning: string; uncensored: boolean;
+  web: boolean;   // may search the web (only non-abliterated models)
   viz: { layers: number; experts: number; active_experts: number };
   config: ConfigField[]; values: Record<string, number>; loaded: boolean; last_load_s: number | null;
 }
@@ -86,6 +87,17 @@ export interface Message {
   error?: string;
   memories?: string[];
   t?: number;
+  tools?: ToolUse[];   // web lookups made for this reply
+}
+
+export interface ToolUse {
+  name: string;
+  label: string;
+  arguments?: Record<string, unknown>;
+  ok?: boolean;
+  summary?: string | null;
+  sources?: { title: string; url: string }[];
+  error?: string | null;
 }
 
 export interface ConversationSummary { id: string; title: string; model: string | null; updated: number; messages: number }
@@ -104,7 +116,9 @@ export interface PerfSummary { requests: number; avg_tps: number; median_tps: nu
 export interface ActivityEvent { t: number; kind: string; message: string; model?: string; [k: string]: unknown }
 
 export type ChatEvent =
-  | { type: "start"; conversation_id: string | null; model: string; reasoning: string; saved: boolean; memories?: { id: string; text: string }[] }
+  | { type: "start"; conversation_id: string | null; model: string; reasoning: string; saved: boolean; web?: boolean; memories?: { id: string; text: string }[] }
+  | { type: "tool_call"; name: string; label: string; arguments: Record<string, unknown> }
+  | { type: "tool_result"; name: string; ok: boolean; summary: string | null; sources: { title: string; url: string }[]; seconds: number; error: string | null }
   | { type: "status"; status: "loading" | "queued" | "generating"; message?: string; model?: string; expected_s?: number | null }
   | ({ type: "context" } & ContextInfo)
   | { type: "reasoning" | "content"; text: string }
@@ -153,7 +167,7 @@ export type RoundtableEvent =
   | { type: "user"; text: string }
   | { type: "final"; speaker: string; text: string }
   | { type: "end"; reason: "final" | "turns" | "stopped" | "error" | "closed" }
-  | Exclude<ChatEvent, { type: "start" }>;
+  | Exclude<ChatEvent, { type: "start" | "tool_call" | "tool_result" }>;
 
 /** POST a chat request and yield the server-sent events as they arrive. */
 export function streamChat(body: unknown, signal: AbortSignal): AsyncGenerator<ChatEvent> {
@@ -212,4 +226,50 @@ export type AgentEvent =
   | ({ type: "tool_result"; call_id: string } & ToolResult)
   | { type: "answer"; text: string }
   | { type: "end"; reason: "answered" | "steps" | "stopped" | "error" | "closed" }
-  | Exclude<ChatEvent, { type: "start" }>;
+  | Exclude<ChatEvent, { type: "start" | "tool_call" | "tool_result" }>;
+
+// ---- desk robots ----
+export interface DeskbotRobot {
+  ip: string;
+  name: string | null;
+  first_seen: number | null;
+  last_seen: number | null;
+  last_call?: string;
+  messages: number;
+  summarised: number;
+  busy: "thinking" | "searching" | "replying" | null;
+  online: boolean;
+}
+export interface DeskbotActivity {
+  event: "seen" | "refused" | "ask" | "reply" | "status" | "waiting" | "cleared" | "tool";
+  tools?: string[];
+  t: number;
+  robot: string;
+  name?: string | null;
+  call?: string;
+  text?: string;
+  error?: string | null;
+  status?: string;
+  message?: string;
+  tokens?: number | null;
+  seconds?: number | null;
+  by?: string;
+}
+export type DeskbotEvent = ({ type: "deskbot" } & DeskbotActivity) | { type: "deskbot"; event: "token"; t: number; robot: string; text: string };
+export interface DeskbotOverview {
+  port: number;
+  model: string;
+  model_name: string;
+  online_s: number;
+  robots: DeskbotRobot[];
+  activity: DeskbotActivity[];
+}
+export interface DeskbotRecord {
+  ip: string;
+  name: string | null;
+  first_seen: number;
+  last_seen: number;
+  messages: { role: "user" | "assistant"; content: string; t?: number; tools?: string[] }[];
+  summary: { text: string; covers: number } | null;
+  busy: "thinking" | "searching" | "replying" | null;
+}

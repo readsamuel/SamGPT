@@ -45,6 +45,7 @@ export function ChatApp() {
   const [selected, setSelected] = useState<string | null>(null);
   const [reasoningByModel, setReasoningByModel] = useState<Record<string, string>>({});
   const [incognito, setIncognito] = useState(false);
+  const [webOn, setWebOn] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [banner, setBanner] = useState<string | null>(null);
   const [thinkSecs, setThinkSecs] = useState<Record<number, number>>({});
@@ -89,6 +90,7 @@ export function ChatApp() {
     refreshConversations();
     try {
       setReasoningByModel(JSON.parse(localStorage.getItem("reasoning") ?? "{}"));
+      setWebOn(localStorage.getItem("web") === "1");
       setSidebarOpen(localStorage.getItem("sidebar") !== "closed");
     } catch { /* ignore */ }
     const c = new URLSearchParams(window.location.search).get("c");
@@ -191,6 +193,7 @@ export function ChatApp() {
     try {
       for await (const ev of streamChat({
         messages: history, model: selected, conversation_id: incognito ? null : convoId, reasoning, incognito,
+        web: !!model?.web && webOn,
         session_id: incognito ? (sessionRef.current ||= newId()) : null,
       }, ctrl.signal)) {
         switch (ev.type) {
@@ -209,6 +212,20 @@ export function ChatApp() {
             break;
           case "context":
             setCtx({ ...ev, live: 0, estimated: false });
+            break;
+          case "tool_call":
+            setPhase("queued");
+            setStatusText(`${ev.label}…`);
+            update((m) => ({ ...m, tools: [...(m.tools ?? []), { name: ev.name, label: ev.label, arguments: ev.arguments }] }));
+            break;
+          case "tool_result":
+            setStatusText("Reading what it found…");
+            update((m) => {
+              const tools = [...(m.tools ?? [])];
+              const i = tools.map((t) => t.ok === undefined).lastIndexOf(true);
+              if (i >= 0) tools[i] = { ...tools[i], ok: ev.ok, summary: ev.summary, sources: ev.sources, error: ev.error };
+              return { ...m, tools };
+            });
             break;
           case "reasoning":
             thinkStart ??= Date.now() / 1000;
@@ -300,6 +317,7 @@ export function ChatApp() {
       reasoningLevels={model?.reasoning ?? ["off"]}
       reasoning={reasoning}
       onReasoning={setReasoning}
+      web={model?.web ? { on: webOn, set: (v) => { setWebOn(v); localStorage.setItem("web", v ? "1" : "0"); } } : null}
       autoFocus
     />
   );

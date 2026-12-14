@@ -69,7 +69,60 @@ browser ──► Next.js (ui/, port 3000, all interfaces) ──/api/*──►
   - Other models (Qwen4 original, Qwen3.5 9B) may create and change files in `/work`, and nowhere else.
   - Running code and writing files ask for your approval first, unless you turn on Auto-approve or click "Allow all for this task". Listing and reading don't ask.
   - The side panel shows which sandbox the selected model gets, and the workspace's files, which you can open or delete.
+- **Web access** (non-abliterated models only). See [Web access](#web-access). The original Qwen4 and Qwen3.5 can search the web, read pages and get the weather:
+  - in chat, with the **Web** switch next to Reasoning;
+  - in agent mode, as extra tools;
+  - for desk robots, always on.
+
+  Each reply shows what was looked up and lists its sources. The abliterated model never gets these tools.
+- **Desk robots** (`http://100.97.9.97:8101/deskbot`). Robots on the Tailscale network can use the model as a spoken personal assistant. See [Desk robots](#desk-robots).
 - **Model settings.** Settings marked ↻ (context length, experts in RAM, quantisation) need a reload. The Models tab shows when the running model's settings differ from the saved ones.
+
+## Web access
+
+Web access is in `server/webtools.py`. It has three tools: `web_search` (DuckDuckGo and other engines via `ddgs`), `read_webpage` (`trafilatura` extracts a page's main text) and `weather` (Open-Meteo). None of them needs an account.
+
+**The model never connects to the internet itself.** It asks for a tool, the server runs it, and the model gets only the resulting text, at most 6,000 characters per page.
+
+**Only non-abliterated models get web access.** That means models whose registry entry says `"uncensored": False`; an abliterated model never gets these tools. This is enforced on the server in three places, and nothing in the request or the prompt can change it:
+- **Chat:** ignores `web: true` for other models. The Web switch only appears for models that can use it.
+- **Agent mode:** offers the web tools only in the sandbox mode that non-abliterated models get, and runs them only in that mode.
+- **Desk robots:** always use the original Qwen4.
+
+**Public internet only.** Each fetch checks the address it actually connected to: after the name lookup, on every redirect, and without proxies. It refuses this PC, the home network, Tailscale, link-local and other non-public addresses. So a link can't reach the dashboard's own API, the desk-robot port or another device at home.
+
+**Privacy:** searches go to outside search engines. The model is told never to put your personal details into a search, but whatever it searches for leaves the PC. Requests use a generic User-Agent.
+
+## Desk robots
+
+Desk robots call the model at `http://100.97.9.97:8101/deskbot`:
+
+- **Web:** robots can ask about news, facts and the weather, because the model uses the [web tools](#web-access). A robot sees `"status": "searching"` while the model looks something up, and the JSON reply lists what it looked up in `looked_up`.
+- **Model:** they always get Qwen4 35B-A3B (the original, not abliterated), whatever the dashboard is using. If another model is loaded, the robot's call loads Qwen4 first, which takes about 20 s.
+- **Separate port:** port 8101 serves only the routes below, never the dashboard or its API.
+- **Tailscale only:** it answers only callers with a Tailscale address (100.64.0.0/10). Everyone else gets 403, and a Hyper-V firewall rule (`SamGPT-Deskbot`) also blocks port 8101 from your home network.
+- **One conversation per robot:** each robot is identified by its Tailscale IP and keeps its own conversation. The IP comes from the network connection, not from a header, so one robot can't read or write another's conversation.
+
+**What the model is told.** It's the assistant inside a desk robot. Its replies are spoken aloud, so they're short and in plain text, with no Markdown, lists, emoji or links. It's also told it has no internet or real timers, and that it remembers this robot's earlier conversations. Any Markdown that slips through is removed before the reply is saved or returned.
+
+| Call | What it does |
+|---|---|
+| `POST /deskbot` `{"message": "…"}` | Ask something. Returns `{"reply", "robot", "model", "tokens", "seconds"}`. Optional fields: `"name"` (what the robot is called; it's remembered), `"reasoning"` (`off` by default), `"max_tokens"` (600 by default), and `"stream": true` (server-sent events: `content` tokens as they're written, then `reply` with the cleaned full text). |
+| `GET /deskbot` | Check the connection: this robot's address, name, message count, and whether the model is loaded |
+| `GET /deskbot/history?limit=50` | This robot's latest messages, and the summary of older ones |
+| `DELETE /deskbot/history` | Forget this robot's conversation |
+
+```sh
+curl -X POST http://100.97.9.97:8101/deskbot -H 'content-type: application/json' \
+  -d '{"message": "Good morning! What should I focus on first today?", "name": "Desky"}'
+```
+
+**Robot conversations:**
+- **Order:** each robot's questions are answered one at a time, in order. Robots share the GPU, so when several ask at once they wait their turn, as dashboard chats do.
+- **Long conversations:** the oldest turns are folded into a running summary by the CPU helper.
+- **Where they're stored:** in `data/deskbot/`. They aren't shown in the dashboard's chat list or memory, and they don't feed the user memory.
+- **Watching them live:** the dashboard's **Admin → Robots** tab shows which robots are online and what they're doing (thinking, searching or replying), with each robot's conversation as it streams in. Its connection log lists every call, including refused ones from outside Tailscale. The online status and the log are kept only in memory and reset when the server restarts.
+- **Seeing the robots:** the dashboard can list them, with their address, name, message count and last call, at `GET /api/deskbot/robots`. That address is available only through the dashboard (port 3000), not on port 8101.
 
 ## What is saved
 
@@ -86,6 +139,7 @@ Everything is saved on the PC in `web/data/`. This folder is not synced to the M
 | `roundtables/*.json` | Finished or stopped roundtables: the task, personas, every turn and the final answer. Not saved when saving chats is off. Delete them from History. |
 | `agent/runs/*.json` | Agent tasks: each step, the tool calls with their output, and the answer. Not saved when saving chats is off. Delete them from History. |
 | `agent/workspace/` | Files the agent made (only non-abliterated models can write here) |
+| `deskbot/<ip>.json` | Each desk robot's conversation and its running summary, named after the robot's Tailscale address. Delete one with `DELETE /deskbot/history` from that robot, or by deleting the file. |
 | `personas.json` | Personas you made or customised |
 | `logs/<model>.log`, `logs/helpers.log` | Each worker's library output (llama.cpp / transformers) |
 

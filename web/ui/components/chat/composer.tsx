@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUp, Brain, Square } from "lucide-react";
+import { ArrowUp, Brain, Globe, Square } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { Kbd, Tooltip } from "../ui";
@@ -18,12 +18,13 @@ interface Props {
   reasoningLevels: string[];
   reasoning: string;
   onReasoning: (v: string) => void;
+  web?: { on: boolean; set: (v: boolean) => void } | null;   // null: this model can't use the web
   autoFocus?: boolean;
   footer?: React.ReactNode;
 }
 
 export function Composer({ value, onChange, onSend, onStop, streaming, disabled, placeholder, reasoningLevels,
-  reasoning, onReasoning, autoFocus, footer }: Props) {
+  reasoning, onReasoning, web, autoFocus, footer }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -85,6 +86,15 @@ export function Composer({ value, onChange, onSend, onStop, streaming, disabled,
                 </button>
               ))}
             </div>
+            {web && (
+              <Tooltip label={web.on ? "Web on: the model can search the internet and read pages" : "Let the model search the internet"}>
+                <button type="button" onClick={() => web.set(!web.on)} aria-pressed={web.on}
+                  className={cn("ml-1.5 inline-flex h-[30px] items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
+                    web.on ? "border-cyan/40 bg-cyan/10 text-cyan" : "border-border bg-surface text-subtle hover:text-muted")}>
+                  <Globe className="h-3.5 w-3.5" /> Web
+                </button>
+              </Tooltip>
+            )}
           </div>
           <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
             <span className="hidden text-[11px] text-subtle sm:inline">

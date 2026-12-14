@@ -4,6 +4,7 @@ The Next.js UI proxies /api/* here, so this only needs to listen on localhost.
 """
 
 import asyncio
+import contextlib
 import json
 import time
 import uuid
@@ -15,7 +16,9 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from server import agent, registry, roundtable, sandbox, store, system
+import uvicorn
+
+from server import agent, deskbot, registry, roundtable, sandbox, store, system, webtools
 from server.helpers import Helpers
 from server.knowledge import TITLE_PROMPT, ChatIndex, Memory, Summaries, chat_turns, clean_title, fold_point
 from server.manager import LoadError, Manager
@@ -26,6 +29,7 @@ helpers = Helpers(is_busy=lambda: manager.state["active"] is not None or manager
 memory = Memory(helpers)
 index = ChatIndex(helpers)
 summaries = Summaries(helpers)
+summaries.external["d:"] = (deskbot.summary_get, deskbot.summary_set)
 SUMMARISE_AT = 0.70      # summarise once the next prompt would use this much of the budget...
 SUMMARISE_TO = 0.45      # ...folding the oldest messages in until the rest use about this much
 history: deque = deque(maxlen=300)           # 10 minutes of 2-second system samples
@@ -86,6 +90,7 @@ async def lifespan(_app):
     sandbox.clean_stale()
     if store.load_settings()["helpers_enabled"]:
         tasks.append(asyncio.create_task(start_helpers()))
+    robots = asyncio.create_task(serve_deskbot())
     startup = store.load_settings()["startup_model"]
     if startup:
         try:
@@ -94,6 +99,10 @@ async def lifespan(_app):
             store.log_event("error", f"Couldn't load the startup model: {e}", model=startup)
     yield
     store.log_event("server", "Dashboard server stopping")
+    if deskbot_server:
+        deskbot_server.should_exit = True
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(robots, 5)
     await helpers.stop("server stopping")
     await manager.shutdown()
     for t in tasks:
@@ -101,6 +110,29 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="SamGPT dashboard", lifespan=lifespan)
+
+
+# ---- desk robots: their own listener on port 8101 (Tailscale callers only; see deskbot.py) ----
+class _QuietServer(uvicorn.Server):
+    """A second server in this process: leave signal handling to the main one."""
+    @contextlib.contextmanager
+    def capture_signals(self):
+        yield
+
+
+deskbot_server: _QuietServer | None = None
+
+
+async def serve_deskbot() -> None:
+    global deskbot_server
+    robot_app = deskbot.make_app(manager=manager, summaries=summaries, identity_for=lambda s: identity_for(s),
+                                 maybe_summarise=lambda *a: maybe_summarise(*a), publish=publish)
+    deskbot_server = _QuietServer(uvicorn.Config(robot_app, host="0.0.0.0", port=deskbot.PORT, log_level="warning",
+                                                 timeout_graceful_shutdown=3))
+    try:
+        await deskbot_server.serve()
+    except (Exception, SystemExit) as e:   # uvicorn exits if the port is taken: the dashboard carries on
+        store.log_event("error", f"The desk robot listener couldn't start on port {deskbot.PORT}: {e}")
 
 
 def sse(obj) -> bytes:
@@ -152,7 +184,7 @@ def system_info():
 @app.get("/api/models")
 def models():
     settings = store.load_settings()
-    return [{"id": mid, **spec, "values": settings["model_config"][mid],
+    return [{"id": mid, **spec, "web": webtools.allowed(spec), "values": settings["model_config"][mid],
              "loaded": manager.state["model"] == mid and manager.state["status"] in ("ready", "loading"),
              "last_load_s": manager.load_seconds.get(mid)} for mid, spec in registry.MODELS.items()]
 
@@ -326,6 +358,7 @@ class ChatBody(BaseModel):
     max_tokens: int | None = None
     incognito: bool = False
     session_id: str | None = None        # incognito chats: identifies the chat for its RAM-only summary
+    web: bool = False                    # let the model search the web (only models allowed the web)
 
 
 def identity_for(spec: dict) -> str:
@@ -377,17 +410,27 @@ async def chat(body: ChatBody, request: Request):
     if summary:
         system_prompt += ("\n\nThis conversation started before the messages below. Summary of the earlier part, "
                           "which you can no longer see in full:\n" + summary["text"])
+    web = body.web and webtools.allowed(spec)
+    if web:
+        system_prompt += "\n\n" + webtools.GUIDANCE + " When you used web pages, list them as sources (URLs) at the end." \
+            "\n\n" + webtools.tools_block(webtools.schemas())
     prompt = [{"role": "system", "content": system_prompt}] + history_msgs[covered:]
 
     async def stream():
         yield sse({"type": "start", "conversation_id": convo["id"] if convo else None, "model": model_id,
-                   "reasoning": reasoning, "saved": save,
+                   "reasoning": reasoning, "saved": save, "web": web,
                    "memories": [{"id": m["id"], "text": m["text"]} for m in memories]})
-        answer, thinking, stats, stopped, started, ctx = [], [], None, True, time.time(), None
+        answer, thinking, stats, stopped, started, ctx, used = [], [], None, True, time.time(), None, []
+        temperature, max_tokens = body.temperature or cfg["temperature"], body.max_tokens or cfg["max_tokens"]
+        events = (webtools.reply_with_tools(manager, model_id, prompt, reasoning, temperature, max_tokens) if web
+                  else manager.generate(model_id, prompt, reasoning, temperature, max_tokens))
         try:
-            async for ev in manager.generate(model_id, prompt, reasoning, body.temperature or cfg["temperature"],
-                                             body.max_tokens or cfg["max_tokens"]):
-                if ev["type"] == "content":
+            async for ev in events:
+                if ev["type"] == "tool_call":
+                    used.append({"name": ev["name"], "label": ev["label"], "arguments": ev["arguments"]})
+                elif ev["type"] == "tool_result" and used:
+                    used[-1].update(ok=ev["ok"], summary=ev["summary"], sources=ev["sources"], error=ev["error"])
+                elif ev["type"] == "content":
                     answer.append(ev["text"])
                 elif ev["type"] == "reasoning":
                     thinking.append(ev["text"])
@@ -406,7 +449,8 @@ async def chat(body: ChatBody, request: Request):
                 convo["messages"].append({
                     "role": "assistant", "content": reply, "reasoning": "".join(thinking).strip(),
                     "model": model_id, "stats": stats, "stopped": stopped,
-                    "memories": [m["text"] for m in memories], "t": started})
+                    "memories": [m["text"] for m in memories], "t": started,
+                    **({"tools": used} if used else {})})
                 if ctx:
                     convo["context"] = {**ctx, "completion_tokens": (stats or {}).get("completion_tokens")}
                 # a helper job may have changed the chat while this reply ran: keep its work
@@ -441,6 +485,28 @@ def maybe_summarise(key: str, turns: list[dict], reply: str, covered: int, ctx: 
         # roughly what the next prompt will use: system prompt, ~500-token summary, the messages kept
         estimate = int((system_chars + sum(len(t["content"]) + 30 for t in turns[upto:])) * ratio) + 500
         helpers.background("summary", lambda: summaries.update(key, turns, upto, publish, estimate))
+
+
+@app.get("/api/deskbot/robots")
+def deskbot_robots():
+    spec = registry.MODELS[deskbot.MODEL_ID]
+    return {"port": deskbot.PORT, "model": deskbot.MODEL_ID, "model_name": spec["name"], "online_s": deskbot.ONLINE_S,
+            "robots": deskbot.list_robots(), "activity": list(deskbot.activity)[-60:]}
+
+
+@app.get("/api/deskbot/robots/{ip}")
+def deskbot_robot(ip: str):
+    r = deskbot.get_robot(ip) if deskbot.valid(ip) else None
+    if not r:
+        raise HTTPException(404, "no conversation with that robot")
+    return r
+
+
+@app.delete("/api/deskbot/robots/{ip}")
+def deskbot_forget(ip: str):
+    if not deskbot.valid(ip):
+        raise HTTPException(400, "not a Tailscale address")
+    return {"cleared": deskbot.forget_robot(ip, "dashboard")}
 
 
 @app.post("/api/chat/stop")
