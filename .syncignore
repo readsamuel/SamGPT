@@ -23,3 +23,10 @@ out/
 .env
 # compat symlink on the PC (SamGPT/SamGPT -> SamGPT) while old processes finish
 /SamGPT
+
+# Next.js (web/ui): dependencies and builds stay on the Mac; deploy.sh ships the build
+node_modules/
+.next/
+
+# built dashboard on the PC (shipped by web/deploy.sh, not by push)
+web/ui-dist/

@@ -1,0 +1,438 @@
+"""The dashboard's API. Run with:  uvicorn server.app:app --host 127.0.0.1 --port 8100  (from web/)
+
+The Next.js UI proxies /api/* here, so this only needs to listen on localhost.
+"""
+
+import asyncio
+import json
+import time
+from collections import deque
+from contextlib import asynccontextmanager
+from datetime import datetime
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+from server import registry, store, system
+from server.helpers import Helpers
+from server.knowledge import TITLE_PROMPT, ChatIndex, Memory, Summaries, chat_turns, clean_title, fold_point
+from server.manager import LoadError, Manager
+
+manager = Manager()
+# the CPU helpers' background jobs wait while the main model is replying or has requests waiting
+helpers = Helpers(is_busy=lambda: manager.state["active"] is not None or manager.waiting > 0)
+memory = Memory(helpers)
+index = ChatIndex(helpers)
+summaries = Summaries(helpers)
+SUMMARISE_AT = 0.70      # summarise once the next prompt would use this much of the budget...
+SUMMARISE_TO = 0.45      # ...folding the oldest messages in until the rest use about this much
+history: deque = deque(maxlen=300)           # 10 minutes of 2-second system samples
+subscribers: set[asyncio.Queue] = set()
+
+BASE_PROMPT = ("You are a helpful assistant running privately on the user's own computer. "
+               "Be clear and concise, use Markdown when it helps, and say so when you don't know something.")
+
+
+def publish(event: dict) -> None:
+    for q in list(subscribers):
+        if q.qsize() < 100:  # a stalled browser tab shouldn't grow without limit
+            q.put_nowait(event)
+
+
+manager.listeners.append(lambda state: publish({"type": "state", "state": state}))
+helpers.listeners.append(lambda state: publish({"type": "helpers", "helpers": state}))
+
+
+async def sampler() -> None:
+    n = 0
+    while True:
+        s = await asyncio.to_thread(system.sample, manager.state["pid"])
+        history.append(s)
+        publish({"type": "system", "system": s})
+        n += 1
+        if n % 5 == 0 and helpers.state["pid"]:  # the helpers' memory use, every 10 s
+            publish({"type": "helpers", "helpers": helpers.snapshot()})
+        await asyncio.sleep(2)
+
+
+async def start_helpers() -> None:
+    await helpers.start(store.load_settings()["helper_threads"])
+    # index any saved chats that aren't searchable yet, one background job per chat
+    for c in store.list_conversations():
+        convo = store.get_conversation(c["id"])
+        if convo and index.stale(convo):
+            helpers.background("index", lambda cid=c["id"]: index.update(cid))
+
+
+async def name_chat(cid: str) -> None:
+    c = store.get_conversation(cid)
+    if not c or c.get("title_source") != "message":
+        return
+    first = next((m["content"] for m in c["messages"] if m["role"] == "user"), "")
+    title = clean_title(await helpers.complete(TITLE_PROMPT.format(text=first[:2000]), max_tokens=24))
+    c = store.get_conversation(cid)  # read it again: it may have changed meanwhile
+    if title and c and c.get("title_source") == "message":
+        c["title"], c["title_source"] = title, "helper"
+        store.save_conversation(c)
+        publish({"type": "conversations"})
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    tasks = [asyncio.create_task(sampler()), asyncio.create_task(manager.idle_watch())]
+    store.log_event("server", "Dashboard server started")
+    if store.load_settings()["helpers_enabled"]:
+        tasks.append(asyncio.create_task(start_helpers()))
+    startup = store.load_settings()["startup_model"]
+    if startup:
+        try:
+            manager.start_load(startup)
+        except LoadError as e:
+            store.log_event("error", f"Couldn't load the startup model: {e}", model=startup)
+    yield
+    store.log_event("server", "Dashboard server stopping")
+    await helpers.stop("server stopping")
+    await manager.shutdown()
+    for t in tasks:
+        t.cancel()
+
+
+app = FastAPI(title="SamGPT dashboard", lifespan=lifespan)
+
+
+def sse(obj) -> bytes:
+    return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode()
+
+
+SSE_HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
+
+
+# ---- status ----
+@app.get("/api/health")
+def health():
+    return {"ok": True, "state": manager.state["status"]}
+
+
+@app.get("/api/state")
+def state():
+    return manager.snapshot()
+
+
+@app.get("/api/events")
+async def events(request: Request):
+    """Server-sent events: the model state whenever it changes, and system readings every 2 s."""
+    q: asyncio.Queue = asyncio.Queue()
+    subscribers.add(q)
+
+    async def stream():
+        try:
+            yield sse({"type": "state", "state": manager.snapshot()})
+            if history:
+                yield sse({"type": "system", "system": history[-1]})
+            while not await request.is_disconnected():
+                try:
+                    yield sse(await asyncio.wait_for(q.get(), 15))
+                except asyncio.TimeoutError:
+                    yield b": keepalive\n\n"
+        finally:
+            subscribers.discard(q)
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@app.get("/api/system")
+def system_info():
+    return {"current": history[-1] if history else system.sample(manager.state["pid"]), "history": list(history)}
+
+
+# ---- models ----
+@app.get("/api/models")
+def models():
+    settings = store.load_settings()
+    return [{"id": mid, **spec, "values": settings["model_config"][mid],
+             "loaded": manager.state["model"] == mid and manager.state["status"] in ("ready", "loading"),
+             "last_load_s": manager.load_seconds.get(mid)} for mid, spec in registry.MODELS.items()]
+
+
+class LoadBody(BaseModel):
+    config: dict | None = None
+    force: bool = False
+
+
+@app.post("/api/models/{model_id}/load", status_code=202)
+async def load(model_id: str, body: LoadBody | None = None):
+    body = body or LoadBody()
+    if body.config is not None:  # loading with new settings also saves them
+        s = store.load_settings()
+        s["model_config"][model_id] = registry.clean_config(model_id, body.config)
+        store.save_settings(s)
+    try:
+        manager.start_load(model_id, body.config, force=body.force)
+    except LoadError as e:
+        raise HTTPException(409, str(e))
+    return manager.snapshot()
+
+
+@app.post("/api/models/unload")
+async def unload():
+    if manager.load_task and not manager.load_task.done():
+        manager.load_task.cancel()
+        await asyncio.gather(manager.load_task, return_exceptions=True)
+    result = await manager.unload("unloaded from the dashboard")
+    return {"state": manager.snapshot(), "result": result}
+
+
+# ---- settings, performance, activity ----
+@app.get("/api/settings")
+def get_settings():
+    return store.load_settings()
+
+
+@app.put("/api/settings")
+async def put_settings(body: dict):
+    s = store.load_settings()
+    before = (s["helpers_enabled"], s["helper_threads"])
+    for key in ("startup_model", "default_model", "idle_unload_minutes", "save_conversations", "system_prompt",
+                "helpers_enabled", "helper_threads", "memory_enabled", "smart_titles"):
+        if key in body:
+            s[key] = body[key]
+    for mid, values in (body.get("model_config") or {}).items():
+        if mid in registry.MODELS:
+            s["model_config"][mid] = registry.clean_config(mid, {**s["model_config"][mid], **values})
+    s["idle_unload_minutes"] = max(0, int(s["idle_unload_minutes"] or 0))
+    s["helper_threads"] = max(1, min(16, int(s["helper_threads"] or 6)))
+    saved = store.save_settings(s)
+    if (s["helpers_enabled"], s["helper_threads"]) != before:
+        await helpers.stop("settings changed")
+        if s["helpers_enabled"]:
+            asyncio.create_task(start_helpers())
+    return saved
+
+
+# ---- CPU helpers, memory and search ----
+@app.get("/api/helpers")
+def helpers_state():
+    return helpers.snapshot()
+
+
+@app.post("/api/helpers/restart")
+async def helpers_restart():
+    await helpers.stop("restarted from the dashboard")
+    asyncio.create_task(start_helpers())
+    return {"ok": True}
+
+
+@app.get("/api/search")
+async def search(q: str = ""):
+    try:
+        return await index.search(q[:500])
+    except Exception:  # helpers down or busy: search just falls back to titles in the UI
+        return []
+
+
+@app.get("/api/memory")
+def memory_list():
+    titles = {c["id"]: c["title"] for c in store.list_conversations()}
+    return [{**f, "source_title": titles.get(f.get("source"))} for f in reversed(memory.facts())]
+
+
+@app.post("/api/memory")
+async def memory_add(body: dict):
+    text = (body.get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "empty fact")
+    if not helpers.ready:
+        raise HTTPException(503, "the CPU helpers aren't running")
+    fact = await memory.add(text, how="added")
+    if not fact:
+        raise HTTPException(409, "That's already remembered.")
+    store.log_event("memory", f"Added by you: {text}")
+    return fact
+
+
+@app.delete("/api/memory/{fact_id}")
+def memory_remove(fact_id: str):
+    return {"deleted": memory.remove(fact_id)}
+
+
+@app.delete("/api/memory")
+def memory_clear():
+    n = memory.clear()
+    store.log_event("memory", f"Memory cleared ({n} facts)")
+    return {"deleted": n}
+
+
+@app.get("/api/perf")
+def perf():
+    entries = store.perf()
+    summary = {}
+    for mid in registry.MODELS:
+        rows = [e for e in entries if e["model"] == mid and not e.get("cancelled") and e.get("tokens_per_second")]
+        if rows:
+            tps = sorted(e["tokens_per_second"] for e in rows)
+            summary[mid] = {"requests": len(rows),
+                            "avg_tps": round(sum(tps) / len(tps), 1),
+                            "median_tps": tps[len(tps) // 2],
+                            "best_tps": tps[-1],
+                            "avg_ttft": round(sum(e["ttft"] for e in rows) / len(rows), 2),
+                            "tokens": sum(e["completion_tokens"] or 0 for e in rows)}
+    return {"entries": entries[-200:], "summary": summary}
+
+
+@app.get("/api/activity")
+def activity():
+    return list(reversed(store.events()))
+
+
+# ---- conversations ----
+@app.get("/api/conversations")
+def conversations():
+    return store.list_conversations()
+
+
+@app.get("/api/conversations/{cid}")
+def conversation(cid: str):
+    c = store.get_conversation(cid)
+    if not c:
+        raise HTTPException(404, "no such conversation")
+    return c
+
+
+@app.patch("/api/conversations/{cid}")
+def rename(cid: str, body: dict):
+    if not store.rename_conversation(cid, body.get("title", "")):
+        raise HTTPException(404, "no such conversation")
+    return {"ok": True}
+
+
+@app.delete("/api/conversations/{cid}")
+def delete(cid: str):
+    deleted = store.delete_conversation(cid)
+    index.remove(cid)
+    forgot = memory.remove_source(cid)   # what was learned from a chat goes with it
+    return {"deleted": deleted, "forgot": forgot}
+
+
+# ---- chat ----
+class ChatBody(BaseModel):
+    messages: list[dict]                 # the whole conversation so far, ending with the new user message
+    model: str | None = None
+    conversation_id: str | None = None
+    reasoning: str | None = None
+    temperature: float | None = None
+    max_tokens: int | None = None
+    incognito: bool = False
+    session_id: str | None = None        # incognito chats: identifies the chat for its RAM-only summary
+
+
+@app.post("/api/chat")
+async def chat(body: ChatBody, request: Request):
+    settings = store.load_settings()
+    model_id = body.model or manager.ready_model or settings["default_model"]
+    if model_id not in registry.MODELS:
+        raise HTTPException(400, f"unknown model {model_id!r}")
+    spec, cfg = registry.MODELS[model_id], settings["model_config"][model_id]
+    reasoning = body.reasoning if body.reasoning in spec["reasoning"] else spec["default_reasoning"]
+    history_msgs = chat_turns(body.messages)
+    if not history_msgs or history_msgs[-1]["role"] != "user":
+        raise HTTPException(400, "the last message must be from the user")
+    system_prompt = (settings["system_prompt"] or BASE_PROMPT) + \
+        f"\n\nCurrent date and time: {datetime.now().strftime('%A %d %B %Y, %H:%M')}."
+    # memory: never in incognito chats
+    use_memory = settings["memory_enabled"] and not body.incognito
+    memories = []
+    if use_memory:
+        try:
+            memories = await memory.relevant(history_msgs[-1]["content"])
+        except Exception as e:  # memory is a bonus: never fail the reply over it
+            store.log_event("warning", f"Couldn't look up memories: {e}")
+    if memories:
+        system_prompt += ("\n\nThings you know about the user from earlier chats. Use them only when they're "
+                          "relevant, and don't mention them otherwise:\n" + "\n".join(f"- {m['text']}" for m in memories))
+
+    save = settings["save_conversations"] and not body.incognito
+    convo = None
+    if save:
+        convo = (store.get_conversation(body.conversation_id) if body.conversation_id else None) \
+            or store.new_conversation(model_id)
+        convo["messages"] = [m for m in body.messages if m.get("role") in ("user", "assistant")]
+        convo["model"] = model_id
+        store.save_conversation(convo)
+    key = convo["id"] if convo else (f"s:{body.session_id[:40]}" if body.session_id else None)
+
+    # long chats: the oldest messages may already be folded into a running summary
+    summary = summaries.get(key, history_msgs)
+    covered = summary["covers"] if summary else 0
+    if summary:
+        system_prompt += ("\n\nThis conversation started before the messages below. Summary of the earlier part, "
+                          "which you can no longer see in full:\n" + summary["text"])
+    prompt = [{"role": "system", "content": system_prompt}] + history_msgs[covered:]
+
+    async def stream():
+        yield sse({"type": "start", "conversation_id": convo["id"] if convo else None, "model": model_id,
+                   "reasoning": reasoning, "saved": save,
+                   "memories": [{"id": m["id"], "text": m["text"]} for m in memories]})
+        answer, thinking, stats, stopped, started, ctx = [], [], None, True, time.time(), None
+        try:
+            async for ev in manager.generate(model_id, prompt, reasoning, body.temperature or cfg["temperature"],
+                                             body.max_tokens or cfg["max_tokens"]):
+                if ev["type"] == "content":
+                    answer.append(ev["text"])
+                elif ev["type"] == "reasoning":
+                    thinking.append(ev["text"])
+                elif ev["type"] == "context":
+                    ev = ctx = {**ev, "summarized": covered, "summarizing": key in summaries.running}
+                elif ev["type"] == "done":
+                    stats, stopped = ev["stats"], ev["cancelled"]
+                elif ev["type"] == "error":
+                    stopped = False
+                yield sse(ev)
+        finally:  # also runs when the browser disconnects: keep what was written so far
+            reply = "".join(answer).strip()
+            if ctx and stats and reply and key:
+                maybe_summarise(key, history_msgs, reply, covered, ctx, stats, len(system_prompt))
+            if convo is not None and (answer or thinking):
+                convo["messages"].append({
+                    "role": "assistant", "content": reply, "reasoning": "".join(thinking).strip(),
+                    "model": model_id, "stats": stats, "stopped": stopped,
+                    "memories": [m["text"] for m in memories], "t": started})
+                if ctx:
+                    convo["context"] = {**ctx, "completion_tokens": (stats or {}).get("completion_tokens")}
+                # a helper job may have changed the chat while this reply ran: keep its work
+                fresh = store.get_conversation(convo["id"]) or {}
+                for field in ("summary", "title", "title_source"):
+                    if field in fresh and (field != "title" or fresh.get("title_source") != "message"):
+                        convo[field] = fresh[field]
+                store.save_conversation(convo)
+                cid, user_text = convo["id"], history_msgs[-1]["content"]
+                if settings["smart_titles"] and convo.get("title_source") == "message":
+                    helpers.background("title", lambda: name_chat(cid))
+                if use_memory:
+                    helpers.background("memory", lambda: memory.learn(cid, user_text))
+                helpers.background("index", lambda: index.update(cid))
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+def maybe_summarise(key: str, turns: list[dict], reply: str, covered: int, ctx: dict, stats: dict,
+                    system_chars: int) -> None:
+    """If the chat is getting close to the model's limit, have the helper fold its oldest messages
+    into the summary in the background, so the next prompt fits without dropping anything."""
+    budget = ctx["budget"]
+    if ctx["prompt_tokens"] + (stats.get("completion_tokens") or 0) < SUMMARISE_AT * budget or key in summaries.running:
+        return
+    turns = [*turns, {"role": "assistant", "content": reply}]
+    # this reply's real token count calibrates the chars -> tokens estimate for this model and chat
+    sent_chars = system_chars + sum(len(t["content"]) for t in turns[covered:-1])
+    ratio = ctx["prompt_tokens"] / max(1, sent_chars)
+    upto = fold_point(turns, covered, ratio, int(SUMMARISE_TO * budget))
+    if upto > covered:
+        # roughly what the next prompt will use: system prompt, ~500-token summary, the messages kept
+        estimate = int((system_chars + sum(len(t["content"]) + 30 for t in turns[upto:])) * ratio) + 500
+        helpers.background("summary", lambda: summaries.update(key, turns, upto, publish, estimate))
+
+
+@app.post("/api/chat/stop")
+async def stop():
+    return {"stopped": await manager.stop_generation()}
