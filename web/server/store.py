@@ -171,3 +171,12 @@ def update_conversation(cid: str, **fields) -> bool:
         c.update(fields)
         _write_json(_convo_path(cid), c)
     return True
+
+
+# ---- the clock, for prompts ----
+# The time goes on the newest message, never in the system prompt: llama.cpp reuses its work on the
+# longest unchanged start of the prompt, and a clock near the top would change it every minute and
+# force the whole conversation to be read again.
+def now_text() -> str:
+    from datetime import datetime
+    return datetime.now().strftime("%A %d %B %Y, %H:%M")

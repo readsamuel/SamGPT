@@ -14,7 +14,6 @@ import json
 import re
 import time
 from collections import deque
-from datetime import datetime
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -48,7 +47,9 @@ what you found in a sentence or two; never read out URLs or lists of sources.
 reminders, or move the robot. If asked, say so briefly and offer what you can do instead.
 - You remember this robot's earlier conversations (below, or summarised). Use what you know \
 when it's relevant.
-- If you didn't catch something, perhaps because speech recognition garbled it, ask them to say it again."""
+- If you didn't catch something, perhaps because speech recognition garbled it, ask them to say it again.
+- Each new message starts with the current date and time in brackets. That's added automatically, not said \
+by the person: never repeat or mention it, just use it when the time or date matters."""
 
 
 class AskBody(BaseModel):
@@ -205,9 +206,16 @@ def personality_block(robot: dict) -> str:
 def system_prompt(spec: dict, identity: str, robot: dict) -> str:
     who = f'This robot is called "{robot["name"]}". ' if robot.get("name") else ""
     persona = personality_block(robot)
-    return (f"{identity}\n\n{ROBOT_PROMPT}\n\n" + (f"{persona}\n\n" if persona else "") + f"{who}"
-            f"Current date and time: {datetime.now().strftime('%A %d %B %Y, %H:%M')}.\n\n"
-            f"{webtools.GUIDANCE}\n\n{webtools.tools_block(webtools.schemas())}")
+    # Nothing here changes from call to call (the clock is on the newest message), so llama.cpp can reuse
+    # its work on all of it, and on the conversation after it.
+    return (f"{identity}\n\n{ROBOT_PROMPT}\n\n" + (f"{persona}\n\n" if persona else "") + (f"{who}\n\n" if who else "")
+            + f"{webtools.GUIDANCE}\n\n{webtools.tools_block(webtools.schemas())}")
+
+
+def stamped(message: str) -> str:
+    """A message with the time in front, as the model gets it. Saved with the message (as "sent") and
+    reused unchanged in later prompts, so earlier parts of the prompt never change."""
+    return f"({store.now_text()})\n{message}"
 
 
 def clean_reply(text: str) -> str:
@@ -284,7 +292,11 @@ def make_app(*, manager, summaries, identity_for, maybe_summarise, publish) -> F
                 if body.name and body.name.strip():
                     robot["name"] = body.name.strip()
                 p["name"], p["busy"] = robot.get("name"), "thinking"
-                robot["messages"].append({"role": "user", "content": body.message.strip(), "t": round(time.time())})
+                # "sent" is the message exactly as the model got it (with the time in front). Later prompts reuse it
+                # word for word: Qwen4 is a hybrid model whose recurrent layers can only reuse llama.cpp's saved work
+                # when the new prompt is the previous one plus more at the end, so nothing earlier may change.
+                robot["messages"].append({"role": "user", "content": body.message.strip(),
+                                          "sent": stamped(body.message.strip()), "t": round(time.time())})
                 p["pending"] = robot["messages"][-1]
                 _emit("ask", robot=ip, name=robot.get("name"), text=body.message.strip())
                 turns = [{"role": m["role"], "content": m["content"]} for m in robot["messages"]]
@@ -295,7 +307,9 @@ def make_app(*, manager, summaries, identity_for, maybe_summarise, publish) -> F
                 if summary:
                     sysmsg += ("\n\nEarlier conversations with this robot, summarised (you can no longer see them "
                                "in full):\n" + summary["text"])
-                prompt = [{"role": "system", "content": sysmsg}] + turns[covered:]
+                as_sent = [{"role": m["role"], "content": m.get("sent") or m.get("raw") or m["content"]}
+                           for m in robot["messages"]]
+                prompt = [{"role": "system", "content": sysmsg}] + as_sent[covered:]
                 answer, stats, ctx, error, used = [], None, None, None, []
                 try:
                     async for ev in webtools.reply_with_tools(manager, MODEL_ID, prompt, reasoning,
@@ -323,7 +337,9 @@ def make_app(*, manager, summaries, identity_for, maybe_summarise, publish) -> F
                 finally:
                     reply = clean_reply("".join(answer))
                     if reply:
+                        raw = "".join(answer).strip()
                         robot["messages"].append({"role": "assistant", "content": reply, "t": round(time.time()),
+                                                  **({"raw": raw} if raw != reply else {}),
                                                   **({"tools": used} if used else {})})
                     else:
                         robot["messages"].pop()   # nothing came back: don't keep an unanswered question
@@ -387,4 +403,5 @@ def preview(ip: str | None, identity_for) -> dict:
     if s:
         text += ("\n\nEarlier conversations with this robot, summarised (you can no longer see them in full):\n"
                  + s["text"])
-    return {"prompt": text, "messages_after": len(robot.get("messages", [])) - ((s or {}).get("covers") or 0)}
+    return {"prompt": text, "messages_after": len(robot.get("messages", [])) - ((s or {}).get("covers") or 0),
+            "stamp": stamped("<the new question>")}

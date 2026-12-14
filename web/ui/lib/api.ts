@@ -276,4 +276,4 @@ export interface DeskbotRecord {
   personality?: string | null;
 }
 export interface DeskbotPersonality { default: string; rules: string; max_chars: number }
-export interface DeskbotPrompt { prompt: string; messages_after: number }
+export interface DeskbotPrompt { prompt: string; messages_after: number; stamp: string }
