@@ -51,6 +51,13 @@ browser ──► Next.js (ui/, port 3000, all interfaces) ──/api/*──►
   - Saved chats keep their summary in the chat's file; deleting the chat deletes the summary.
   - Incognito chats keep theirs in RAM only, under a random id the browser makes up for the chat, and lose it when the server restarts.
   - If a chat still overflows (e.g. one huge pasted message), the oldest messages are left out of that reply and the meter turns red and says how many.
+- **Roundtable** (`/roundtable`). Two to six personas work on one task together, all played by the loaded model in turn, so it needs no extra GPU memory.
+  - Drag personas from the library onto the table, round the ring to change the order, or back to the library to remove them. Click one to edit it, or make your own with **+**. Editing a preset saves your own copy.
+  - The persona at the top speaks first and writes the final answer. Each turn ends with a line like `→ @Critic: check the costs`, and the server gives the next turn to that persona.
+    If nobody is named, the next persona who hasn't spoken goes. On the last allowed turn the top persona writes `FINAL:` and the answer.
+  - While it runs you can add a message, which the table sees after the current turn, or stop it. Closing the page stops it too.
+  - The animation shows each persona as its own small network round a shared task core. The speaker fires with every token, and handoffs fly between personas as glowing packets.
+  - Each turn is a normal reply, so a chat sent at the same time waits its turn. Turns are short (up to 700 tokens; 1,800 for the final answer, more with reasoning on).
 - **Model settings.** Settings marked ↻ (context length, experts in RAM, quantisation) need a reload. The Models tab shows when the running model's settings differ from the saved ones.
 
 ## What is saved
@@ -65,6 +72,8 @@ Everything is saved on the PC in `web/data/`. This folder is not synced to the M
 | `events.jsonl` | The Activity log |
 | `memory.json`, `memory_vectors.npz` | Remembered facts and their embeddings. Manage them in the Memory tab. |
 | `index/<chat>.npz` | Each saved chat's embeddings for search, including pieces of its text. Deleted with the chat. |
+| `roundtables/*.json` | Finished or stopped roundtables: the task, personas, every turn and the final answer. Not saved when saving chats is off. Delete them from History. |
+| `personas.json` | Personas you made or customised |
 | `logs/<model>.log`, `logs/helpers.log` | Each worker's library output (llama.cpp / transformers) |
 
 ## Startup

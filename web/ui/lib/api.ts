@@ -128,9 +128,40 @@ export async function api<T>(path: string, init?: RequestInit & { json?: unknown
   return res.json() as Promise<T>;
 }
 
+// ---- roundtable ----
+export interface Persona { id: string; name: string; role: string; icon: string; color: string; prompt: string; builtin?: boolean }
+
+export interface RoundtableTurn {
+  kind: "turn"; speaker: string; speaker_name?: string; content: string; reasoning?: string; stats?: GenStats | null;
+  t?: number; from?: string | null; task?: string | null; to?: string; handoff?: string; final?: boolean;
+}
+export type RoundtableEntry = RoundtableTurn | { kind: "user"; text: string; t?: number };
+
+export interface RoundtableSummary {
+  id: string; title: string; model: string; updated: number; turns: number; finished: boolean;
+  seats: { name: string; color: string; icon: string }[];
+}
+export interface RoundtableRecord {
+  id: string; title: string; task: string; model: string; seats: Persona[]; reasoning: string; max_turns: number;
+  created: number; updated: number; log: RoundtableEntry[]; final: { speaker: string; text: string } | null; reason: string;
+}
+
+export type RoundtableEvent =
+  | { type: "start"; run_id: string; model: string; saved: boolean }
+  | { type: "turn"; index: number; speaker: string; last: boolean; from: string | null; task: string | null }
+  | { type: "handoff"; from: string; to: string; task: string; auto: boolean }
+  | { type: "user"; text: string }
+  | { type: "final"; speaker: string; text: string }
+  | { type: "end"; reason: "final" | "turns" | "stopped" | "error" | "closed" }
+  | Exclude<ChatEvent, { type: "start" }>;
+
 /** POST a chat request and yield the server-sent events as they arrive. */
-export async function* streamChat(body: unknown, signal: AbortSignal): AsyncGenerator<ChatEvent> {
-  const res = await fetch("/api/chat", {
+export function streamChat(body: unknown, signal: AbortSignal): AsyncGenerator<ChatEvent> {
+  return streamEvents<ChatEvent>("/api/chat", body, signal);
+}
+
+export async function* streamEvents<T>(url: string, body: unknown, signal: AbortSignal): AsyncGenerator<T> {
+  const res = await fetch(url, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal,
   });
   if (!res.ok || !res.body) {
@@ -150,7 +181,7 @@ export async function* streamChat(body: unknown, signal: AbortSignal): AsyncGene
       const chunk = buf.slice(0, i);
       buf = buf.slice(i + 2);
       for (const line of chunk.split("\n")) {
-        if (line.startsWith("data: ")) yield JSON.parse(line.slice(6)) as ChatEvent;
+        if (line.startsWith("data: ")) yield JSON.parse(line.slice(6)) as T;
       }
     }
   }
