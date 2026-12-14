@@ -109,6 +109,13 @@ export function PersonalityCard({ robot, robotPersonality, onRobotSaved }: {
               <Dialog.Close className="rounded-md p-1 text-subtle hover:bg-surface-3 hover:text-foreground" aria-label="Close"><X className="h-4 w-4" /></Dialog.Close>
             </div>
             <pre className="flex-1 overflow-auto whitespace-pre-wrap px-5 py-4 font-mono text-[12px] leading-relaxed text-[#cfcfcf]">{preview?.prompt}</pre>
+            {preview && (
+              <div className="border-t border-border px-5 py-3 text-[12px] text-muted">
+                The new question is sent with the date and time in front, like this:{" "}
+                <span className="whitespace-pre-wrap font-mono text-[11.5px] text-foreground">{preview.stamp}</span>.
+                It sits on the newest message, not in the instructions, so the instructions never change and the model can reuse its work on them.
+              </div>
+            )}
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>

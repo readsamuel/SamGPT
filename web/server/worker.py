@@ -149,6 +149,8 @@ def main() -> None:
         gen_secs = end - (first or end)
         send(event="done", id=rid, cancelled=was_cancelled, stats={
             "prompt_tokens": stats.get("prompt_tokens"),
+            "cache_prefix": stats.get("cache_prefix"), "cache_held": stats.get("cache_held"),
+            "cache_diff": stats.get("cache_diff"),
             "completion_tokens": tokens,
             "ttft": round((first or end) - start, 3),
             "seconds": round(end - start, 2),

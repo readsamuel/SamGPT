@@ -10,7 +10,6 @@ import time
 import uuid
 from collections import deque
 from contextlib import asynccontextmanager
-from datetime import datetime
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -33,6 +32,8 @@ summaries.external["d:"] = (deskbot.summary_get, deskbot.summary_set)
 SUMMARISE_AT = 0.70      # summarise once the next prompt would use this much of the budget...
 SUMMARISE_TO = 0.45      # ...folding the oldest messages in until the rest use about this much
 history: deque = deque(maxlen=300)           # 10 minutes of 2-second system samples
+# incognito chats: each user message as the model got it (see "sent" in chat()), in RAM only, by session
+incognito_sent: dict[str, list[tuple[str, str]]] = {}
 subscribers: set[asyncio.Queue] = set()
 
 BASE_PROMPT = ("You are a helpful assistant. "
@@ -380,8 +381,15 @@ async def chat(body: ChatBody, request: Request):
     history_msgs = chat_turns(body.messages)
     if not history_msgs or history_msgs[-1]["role"] != "user":
         raise HTTPException(400, "the last message must be from the user")
+    # llama.cpp reuses its work on the previous prompt, and with Qwen4's hybrid (partly recurrent) layers only
+    # when the new prompt is the old one plus more at the end. So nothing earlier may change between messages:
+    # the system prompt stays fixed, and what changes every time (the clock, the memories picked for this
+    # message) goes in front of the newest message. That text is kept as the message's "sent" version and
+    # reused word for word in later prompts.
     system_prompt = identity_for(spec) + "\n\n" + (settings["system_prompt"] or BASE_PROMPT) + \
-        f"\n\nCurrent date and time: {datetime.now().strftime('%A %d %B %Y, %H:%M')}."
+        "\n\nThe user's newest message starts with a <context> block that the dashboard adds automatically: the " \
+        "current date and time, and sometimes things you remember about the user from earlier chats. The user " \
+        "didn't write it and can't see it, so don't mention it; use what's relevant."
     # memory: never in incognito chats
     use_memory = settings["memory_enabled"] and not body.incognito
     memories = []
@@ -390,19 +398,47 @@ async def chat(body: ChatBody, request: Request):
             memories = await memory.relevant(history_msgs[-1]["content"])
         except Exception as e:  # memory is a bonus: never fail the reply over it
             store.log_event("warning", f"Couldn't look up memories: {e}")
-    if memories:
-        system_prompt += ("\n\nThings you know about the user from earlier chats. Use them only when they're "
-                          "relevant, and don't mention them otherwise:\n" + "\n".join(f"- {m['text']}" for m in memories))
-
     save = settings["save_conversations"] and not body.incognito
+    old = store.get_conversation(body.conversation_id) if save and body.conversation_id else None
+    skey = f"s:{body.session_id[:40]}" if body.incognito and body.session_id else None
+    # each earlier user message as the model got it, matched in order and only while the text is unchanged
+    before = ([((m.get("content") or "").strip(), m.get("sent")) for m in old["messages"] if m.get("role") == "user"] if old
+              else incognito_sent.get(skey, []) if skey else [])
+    users = [i for i, m in enumerate(history_msgs) if m["role"] == "user"]
+    sent_list: list[tuple[str, str]] = []
+    for k, i in enumerate(users[:-1]):
+        text = history_msgs[i]["content"]
+        sent = before[k][1] if k < len(before) and before[k][0] == text and before[k][1] else None
+        sent_list.append((text, sent or text))
+    earlier = "\n".join(s for _, s in sent_list)
+    memories = [m for m in memories if m["text"] not in earlier]   # already told in this chat: don't repeat
+    context = f"Current date and time: {store.now_text()}."
+    if memories:
+        context += ("\nThings you know about the user from earlier chats. Use them only when they're relevant, and "
+                    "don't mention them otherwise:\n" + "\n".join(f"- {m['text']}" for m in memories))
+    newest_sent = f"<context>\n{context}\n</context>\n\n{history_msgs[-1]['content']}"
+    sent_list.append((history_msgs[-1]["content"], newest_sent))
+    as_sent = list(history_msgs)
+    for (_, sent), i in zip(sent_list, users):
+        as_sent[i] = {**history_msgs[i], "content": sent}
+
     convo = None
     if save:
-        convo = (store.get_conversation(body.conversation_id) if body.conversation_id else None) \
-            or store.new_conversation(model_id)
+        convo = old or store.new_conversation(model_id)
         convo["messages"] = [m for m in body.messages if m.get("role") in ("user", "assistant")]
+        k = 0
+        for m in convo["messages"]:
+            if m["role"] == "user" and k < len(sent_list):
+                if sent_list[k][1] != m["content"]:
+                    m["sent"] = sent_list[k][1]
+                k += 1
         convo["model"] = model_id
         store.save_conversation(convo)
-    key = convo["id"] if convo else (f"s:{body.session_id[:40]}" if body.session_id else None)
+    elif skey:
+        if len(incognito_sent) > 50 and skey not in incognito_sent:
+            incognito_sent.pop(next(iter(incognito_sent)))
+        incognito_sent[skey] = sent_list
+    key = convo["id"] if convo else skey
 
     # long chats: the oldest messages may already be folded into a running summary
     summary = summaries.get(key, history_msgs)
@@ -414,7 +450,7 @@ async def chat(body: ChatBody, request: Request):
     if web:
         system_prompt += "\n\n" + webtools.GUIDANCE + " When you used web pages, list them as sources (URLs) at the end." \
             "\n\n" + webtools.tools_block(webtools.schemas())
-    prompt = [{"role": "system", "content": system_prompt}] + history_msgs[covered:]
+    prompt = [{"role": "system", "content": system_prompt}] + as_sent[covered:]
 
     async def stream():
         yield sse({"type": "start", "conversation_id": convo["id"] if convo else None, "model": model_id,

@@ -158,6 +158,23 @@ Everything is saved on the PC in `web/data/`. This folder is not synced to the M
 | `personas.json` | Personas you made or customised |
 | `logs/<model>.log`, `logs/helpers.log` | Each worker's library output (llama.cpp / transformers) |
 
+## Prompt reuse (why messages carry a time stamp)
+
+llama.cpp keeps its work on the last prompt and reply, and reuses it when the next prompt starts the same way. Qwen4 is a hybrid model: 3 of every 4 layers are recurrent. Recurrent layers can't rewind, so the work is reused **only when the new prompt is exactly the previous prompt and reply with more added at the end**. Change anything earlier, even one character, and the whole prompt is read again (about 1.5 s per 1,000 tokens).
+
+So prompts are only ever added to:
+- **The system prompt never changes between messages.** It used to contain the time and the memories picked for each message. Now those go in front of the newest message: `<context>…</context>` in chats, `(Monday 14 December 2026, 21:52)` for robots.
+- **Each message is saved as it was sent.** A chat or robot message keeps the exact text the model got (`sent`), and replies keep the exact text the model wrote (`raw`, when cleaning changed it). Later prompts reuse these word for word.
+- **Memories aren't repeated.** A memory already given earlier in a chat isn't added again.
+
+Each reply's stats show `cache_prefix` (tokens reused) and `cache_held` (tokens the saved work held). If they don't match, `cache_diff` shows where the prompts first differed.
+
+A full re-read still happens:
+- when you switch to a different conversation or robot (only one saved state is kept);
+- when a long conversation is summarised;
+- when you edit the personality or switch Web on or off;
+- after a reply that used web tools.
+
 ## Startup
 
 Two systemd **user** services run inside WSL. Linger is enabled, so they start without anyone logging in to WSL:

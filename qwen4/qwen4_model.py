@@ -167,6 +167,14 @@ def generate(llm, messages: list[dict], effort: str = "off", max_tokens: int | N
                                 for t in llm.tokenize(name.encode(), add_bos=False, special=True)[:1]}
     with gpu_lock:
         prompt = llm.tokenize(render(llm, messages, effort).encode(), add_bos=False, special=True)
+        # how much of the previous prompt + reply (llama.cpp's saved state) this prompt starts with
+        held = list(llm._input_ids[:llm.n_tokens])
+        same = next((k for k, (x, y) in enumerate(zip(held, prompt)) if x != y), min(len(held), len(prompt)))
+        if stats is not None:
+            stats.update(cache_prefix=same, cache_held=len(held))
+            if same < len(held):   # where it stopped matching, for debugging
+                stats["cache_diff"] = [llm.detokenize(held[max(0, same - 3):same + 4], special=True).decode(errors="replace"),
+                                       llm.detokenize(prompt[max(0, same - 3):same + 4], special=True).decode(errors="replace")]
         if seed is not None:
             llm.set_seed(seed)
         start, first, n = time.time(), None, 0
