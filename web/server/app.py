@@ -30,7 +30,7 @@ SUMMARISE_TO = 0.45      # ...folding the oldest messages in until the rest use 
 history: deque = deque(maxlen=300)           # 10 minutes of 2-second system samples
 subscribers: set[asyncio.Queue] = set()
 
-BASE_PROMPT = ("You are a helpful assistant running privately on the user's own computer. "
+BASE_PROMPT = ("You are a helpful assistant. "
                "Be clear and concise, use Markdown when it helps, and say so when you don't know something.")
 
 
@@ -337,7 +337,12 @@ async def chat(body: ChatBody, request: Request):
     history_msgs = chat_turns(body.messages)
     if not history_msgs or history_msgs[-1]["role"] != "user":
         raise HTTPException(400, "the last message must be from the user")
-    system_prompt = (settings["system_prompt"] or BASE_PROMPT) + \
+    # always say which model this is: without it, Qwen models often claim to be another vendor's assistant
+    identity = spec.get("identity") or f"You are {spec['name']}."
+    identity += (" You are running locally on the user's own computer through their private dashboard. "
+                 "You are not Claude, ChatGPT, Gemini or any other company's assistant; if asked what you are, "
+                 "say you are this model.")
+    system_prompt = identity + "\n\n" + (settings["system_prompt"] or BASE_PROMPT) + \
         f"\n\nCurrent date and time: {datetime.now().strftime('%A %d %B %Y, %H:%M')}."
     # memory: never in incognito chats
     use_memory = settings["memory_enabled"] and not body.incognito

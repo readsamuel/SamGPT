@@ -13,6 +13,9 @@ MODELS: dict[str, dict] = {
     "qwen4-35b-a3b": {
         "name": "Qwen4 35B-A3B",
         "tagline": "Abliterated · mixture of experts",
+        "identity": "You are Qwen4 35B-A3B, a large language model from the Qwen family, originally developed by "
+                    "Alibaba Cloud's Qwen team. This copy is huihui-ai's abliterated version (its refusals removed), "
+                    "a mixture-of-experts model with 35B parameters and 3B active per token.",
         "backend": "llamacpp",
         "project": "qwen4",
         "description": "Huihui's abliterated Qwen4-35B-A3B in 4-bit GGUF. 35B parameters, 3B active per token: "
@@ -40,6 +43,8 @@ MODELS: dict[str, dict] = {
     "qwen3.5-9b": {
         "name": "Qwen3.5 9B",
         "tagline": "Dense · transformers 4-bit",
+        "identity": "You are Qwen3.5 9B, a large language model from the Qwen family, developed by Alibaba Cloud's "
+                    "Qwen team.",
         "backend": "transformers",
         "project": "qwen",
         "description": "Alibaba's Qwen3.5-9B, loaded with Hugging Face transformers in 4-bit NF4. "
