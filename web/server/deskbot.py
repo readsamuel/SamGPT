@@ -29,6 +29,7 @@ DIR = store.DATA / "deskbot"
 DIR.mkdir(parents=True, exist_ok=True)
 MAX_MESSAGES = 600        # on disk, per robot; past this the oldest go (and the summary is rebuilt)
 MAX_MESSAGE_CHARS = 4000
+PERSONALITY_CHARS = 3000   # per text box: the default personality, and each robot's own
 DEFAULT_MAX_TOKENS = 600  # spoken replies are short; a robot can ask for more
 
 ROBOT_PROMPT = """You are the assistant inside a small desk robot that sits on the user's desk. \
@@ -142,7 +143,8 @@ def list_robots() -> list[dict]:
             continue
         out[r["ip"]] = {"ip": r["ip"], "name": r.get("name"), "first_seen": r.get("first_seen"),
                         "last_seen": r.get("last_seen"), "messages": len(r.get("messages", [])),
-                        "summarised": (r.get("summary") or {}).get("covers", 0)}
+                        "summarised": (r.get("summary") or {}).get("covers", 0),
+                        "personality": bool(r.get("personality"))}
     now = time.time()
     for ip, p in presence.items():
         r = out.setdefault(ip, {"ip": ip, "name": p.get("name"), "first_seen": round(p["last_seen"]),
@@ -170,17 +172,40 @@ def get_robot(ip: str) -> dict | None:
 
 
 def forget_robot(ip: str, by: str) -> bool:
+    """Forget the conversation; keep what the owner set up (its name and personality)."""
     p = _path(ip)
     existed = p.exists()
-    p.unlink(missing_ok=True)
+    if existed:
+        r = json.loads(p.read_text())
+        if r.get("personality"):
+            save({**r, "messages": [], "summary": None})
+        else:
+            p.unlink(missing_ok=True)
     store.log_event("deskbot", "A desk robot's conversation was cleared" + (" from the dashboard" if by == "dashboard" else ""), robot=ip)
     _emit("cleared", robot=ip, by=by)
     return existed
 
 
+def personality_block(robot: dict) -> str:
+    """The owner's personality points: the default for every robot, then this robot's own."""
+    default = (store.load_settings().get("deskbot_personality") or "").strip()
+    own = (robot.get("personality") or "").strip()
+    if not default and not own:
+        return ""
+    parts = ["Your personality, as set by the person who owns you. Let it shape your tone, word choice and what "
+             "you bring up, but keep following the reply rules above (short, spoken, plain text). Where the points "
+             "below disagree, the ones for this robot win."]
+    if default:
+        parts.append(f"Personality:\n{default}")
+    if own:
+        parts.append(f"For this robot specifically:\n{own}")
+    return "\n\n".join(parts)
+
+
 def system_prompt(spec: dict, identity: str, robot: dict) -> str:
     who = f'This robot is called "{robot["name"]}". ' if robot.get("name") else ""
-    return (f"{identity}\n\n{ROBOT_PROMPT}\n\n{who}"
+    persona = personality_block(robot)
+    return (f"{identity}\n\n{ROBOT_PROMPT}\n\n" + (f"{persona}\n\n" if persona else "") + f"{who}"
             f"Current date and time: {datetime.now().strftime('%A %d %B %Y, %H:%M')}.\n\n"
             f"{webtools.GUIDANCE}\n\n{webtools.tools_block(webtools.schemas())}")
 
@@ -193,6 +218,10 @@ def clean_reply(text: str) -> str:
     text = re.sub(r"(?im)^\s*(sources?|references?)\s*:.*$", "", text)   # spoken: no source lists or links
     text = re.sub(r"\(?\s*https?://\S+\s*\)?", "", text)
     text = re.sub(r"\[(\d+)\]", "", text)
+    # emoji and pictographs can't be spoken (the personality can tempt the model into them)
+    text = re.sub("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]", "", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r" +([,.!?])", r"\1", text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
@@ -302,6 +331,9 @@ def make_app(*, manager, summaries, identity_for, maybe_summarise, publish) -> F
                         robot["messages"] = robot["messages"][-(MAX_MESSAGES - 100):]
                         robot["summary"] = None
                     robot["last_seen"] = round(time.time())
+                    # the personality may have been edited in the dashboard while this reply ran: keep that edit
+                    fresh = load(ip)
+                    robot["personality"] = fresh.get("personality")
                     save(robot)
                     if reply and ctx and stats:
                         maybe_summarise(key, turns, reply, covered, ctx, stats, len(sysmsg))
@@ -334,3 +366,25 @@ def make_app(*, manager, summaries, identity_for, maybe_summarise, publish) -> F
                 "tokens": (stats or {}).get("completion_tokens"), "seconds": (stats or {}).get("seconds")}
 
     return app
+
+
+# ---- personality, edited in the dashboard ----
+def set_robot_personality(ip: str, text: str) -> dict:
+    robot = load(ip)
+    robot["personality"] = text.strip()[:PERSONALITY_CHARS] or None
+    if not robot["personality"] and not robot["messages"] and not _path(ip).exists():
+        return robot   # nothing to keep for a robot that has never talked
+    save(robot)
+    return robot
+
+
+def preview(ip: str | None, identity_for) -> dict:
+    """The instructions a robot's next question would be sent with (the conversation follows them)."""
+    spec = registry.MODELS[MODEL_ID]
+    robot = load(ip) if ip else {"name": None, "personality": None, "summary": None, "messages": []}
+    text = system_prompt(spec, identity_for(spec), robot)
+    s = robot.get("summary")
+    if s:
+        text += ("\n\nEarlier conversations with this robot, summarised (you can no longer see them in full):\n"
+                 + s["text"])
+    return {"prompt": text, "messages_after": len(robot.get("messages", [])) - ((s or {}).get("covers") or 0)}

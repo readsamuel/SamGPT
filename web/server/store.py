@@ -58,6 +58,7 @@ DEFAULT_SETTINGS = {
     "helper_threads": 6,                # CPU threads they may use (the PC has 8 cores / 16 threads)
     "memory_enabled": True,             # learn facts from saved chats and use the relevant ones
     "smart_titles": True,               # the helper names new chats
+    "deskbot_personality": "",          # your personality points for every desk robot (Admin > Robots)
     "model_config": {},                 # model_id -> config values (see registry.py)
 }
 
