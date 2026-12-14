@@ -5,8 +5,8 @@
 // speaker's cluster fires with every token it writes and feeds the core; a handoff sends a glowing
 // packet along an arc to the next persona, which lights up as it lands. Personas can be dragged on,
 // round and off the table. Like the main animation, it illustrates what's going on, not real activations.
-import { X } from "lucide-react";
-import { useEffect, useImperativeHandle, useRef, useState } from "react";
+import { Maximize2, Minus, Plus, X } from "lucide-react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { Persona } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { iconFor, rgb } from "./personas";
@@ -88,6 +88,12 @@ export function TableViz({ seats, speaking, phase, editable, onDropPersona, onRe
   const geo = useRef({ cx: 0, cy: 0, rx: 1, ry: 1 });
   const [drop, setDrop] = useState<number | null>(null);
   const dragId = useRef<string | null>(null);   // a seated persona being dragged round the table
+  // the camera: world coordinates are drawn at screen = world * z + (x, y)
+  // x/y start as NaN: the first frame centres the default zoom on the table
+  const view = useRef({ z: DEFAULT_ZOOM, x: NaN, y: NaN });
+  const pan = useRef<{ id: number; sx: number; sy: number; x: number; y: number } | null>(null);
+  const [zoom, setZoom] = useState(DEFAULT_ZOOM);
+  const [panning, setPanning] = useState(false);
 
   useEffect(() => { live.current = { seats, speaking, phase, drop }; }, [seats, speaking, phase, drop]);
 
@@ -245,6 +251,8 @@ export function TableViz({ seats, speaking, phase, editable, onDropPersona, onRe
       const g = geo.current;
       g.cx = w / 2; g.cy = h * 0.46;
       g.rx = Math.min(w * 0.36, 380); g.ry = Math.min(h * 0.33, g.rx * 0.55);
+      const cam = view.current;
+      if (Number.isNaN(cam.x) && w > 0) { cam.x = g.cx * (1 - cam.z); cam.y = g.cy * (1 - cam.z); }
       const drift = Math.sin(time * 0.06) * 0.1;
       const dragging = dropAt !== null ? dragId.current : null;
       const base = dragging ? list.filter((p) => p.id !== dragging) : list;
@@ -265,7 +273,8 @@ export function TableViz({ seats, speaking, phase, editable, onDropPersona, onRe
         project(cl, cl.r, time * (cl.id === speaker ? 0.9 : 0.35) + cl.seed);
         const el = seatEls.current.get(cl.id);
         if (el) {
-          el.style.transform = `translate3d(${cl.cx}px, ${cl.cy}px, 0) translate(-50%, -18px) scale(${(cl.depth * cl.scale).toFixed(3)})`;
+          const v = view.current;
+          el.style.transform = `translate3d(${cl.cx * v.z + v.x}px, ${cl.cy * v.z + v.y}px, 0) translate(-50%, -18px) scale(${(cl.depth * cl.scale * v.z).toFixed(3)})`;
           el.style.zIndex = String(Math.round(cl.depth * 100));
           el.style.opacity = cl.scale.toFixed(3);
         }
@@ -292,6 +301,8 @@ export function TableViz({ seats, speaking, phase, editable, onDropPersona, onRe
       // ---- draw ----
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
+      const v = view.current;
+      ctx.setTransform(dpr * v.z, 0, 0, dpr * v.z, dpr * v.x, dpr * v.y);
 
       // the table: a faint turning ring
       ctx.save();
@@ -436,18 +447,76 @@ export function TableViz({ seats, speaking, phase, editable, onDropPersona, onRe
   const dropIndex = (e: React.DragEvent) => {
     const rect = wrapRef.current!.getBoundingClientRect();
     const g = geo.current;
-    const x = (e.clientX - rect.left - g.cx) / g.rx, y = (e.clientY - rect.top - g.cy) / g.ry;
+    const v = view.current;
+    const wx = (e.clientX - rect.left - v.x) / v.z, wy = (e.clientY - rect.top - v.y) / v.z;
+    const x = (wx - g.cx) / g.rx, y = (wy - g.cy) / g.ry;
     const dragged = live.current.seats.filter((p) => !(dragId.current && p.id === dragId.current));
     const n = dragged.length + 1;
     const turn = ((Math.atan2(y, x) + Math.PI / 2) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
     return Math.round((turn / (Math.PI * 2)) * n) % n;
   };
+  // ---- zoom and pan ----
+  const zoomAt = useCallback((factor: number, mx?: number, my?: number) => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const v = view.current;
+    if (Number.isNaN(v.x)) return;
+    const px = mx ?? el.clientWidth / 2, py = my ?? el.clientHeight / 2;
+    const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, v.z * factor));
+    v.x = px - (px - v.x) * (z / v.z);
+    v.y = py - (py - v.y) * (z / v.z);
+    v.z = z;
+    setZoom(z);
+  }, []);
+  const resetView = useCallback(() => { view.current = { z: DEFAULT_ZOOM, x: NaN, y: NaN }; setZoom(DEFAULT_ZOOM); }, []);
+
+  useEffect(() => {
+    const el = wrapRef.current!;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
+        // mouse wheel or trackpad pinch: zoom towards the pointer
+        const d = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+        zoomAt(Math.exp(-d * (e.ctrlKey ? 0.01 : 0.0015)), e.clientX - rect.left, e.clientY - rect.top);
+      } else {
+        view.current.x -= e.deltaX;   // sideways trackpad swipe pans
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [zoomAt]);
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 || e.target !== canvasRef.current) return;   // only drag the empty background
+    const v = view.current;
+    pan.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, x: v.x, y: v.y };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setPanning(true);
+  };
+  const onPointerMove = (e: React.PointerEvent) => {
+    const p = pan.current;
+    if (!p || p.id !== e.pointerId) return;
+    view.current.x = p.x + e.clientX - p.sx;
+    view.current.y = p.y + e.clientY - p.sy;
+  };
+  const endPan = (e: React.PointerEvent) => {
+    if (pan.current?.id !== e.pointerId) return;
+    pan.current = null;
+    setPanning(false);
+  };
+
   const accepts = (e: React.DragEvent) => editable && e.dataTransfer.types.includes(PERSONA_MIME);
 
   return (
     <div
       ref={wrapRef}
-      className={cn("relative", className)}
+      className={cn("relative isolate overflow-hidden", panning ? "cursor-grabbing" : "cursor-grab", className)}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={endPan}
+      onPointerCancel={endPan}
+      onDoubleClick={(e) => { if (e.target === canvasRef.current) resetView(); }}
       onDragOver={(e) => { if (!accepts(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "move"; const i = dropIndex(e); if (i !== drop) setDrop(i); }}
       onDragLeave={(e) => { if (!wrapRef.current?.contains(e.relatedTarget as Node)) setDrop(null); }}
       onDrop={(e) => {
@@ -509,7 +578,28 @@ export function TableViz({ seats, speaking, phase, editable, onDropPersona, onRe
           Drag personas onto the table
         </div>
       )}
+      <div className="absolute right-3 top-3 z-[200] flex items-center gap-0.5 rounded-lg border border-border bg-black/60 p-0.5 backdrop-blur"
+        onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+        <ZoomButton label="Zoom out" onClick={() => zoomAt(1 / 1.25)} disabled={zoom <= MIN_ZOOM + 0.001}><Minus className="h-3.5 w-3.5" /></ZoomButton>
+        <button type="button" onClick={resetView} title="Reset view (or double-click the table)"
+          className="h-7 min-w-12 rounded-md px-1.5 font-mono text-[11px] text-muted transition-colors hover:bg-surface-3 hover:text-foreground">
+          {Math.round(zoom * 100)}%
+        </button>
+        <ZoomButton label="Zoom in" onClick={() => zoomAt(1.25)} disabled={zoom >= MAX_ZOOM - 0.001}><Plus className="h-3.5 w-3.5" /></ZoomButton>
+        <ZoomButton label="Fit the table" onClick={resetView}><Maximize2 className="h-3.5 w-3.5" /></ZoomButton>
+      </div>
     </div>
+  );
+}
+
+const MIN_ZOOM = 0.5, MAX_ZOOM = 3, DEFAULT_ZOOM = 1.1;
+
+function ZoomButton({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: React.ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} disabled={disabled} title={label} aria-label={label}
+      className="flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-3 hover:text-foreground disabled:opacity-35 disabled:hover:bg-transparent">
+      {children}
+    </button>
   );
 }
 

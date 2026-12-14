@@ -19,8 +19,8 @@ export function PersonaEditor({ persona, onClose, onSave, onDelete }: Props) {
   return (
     <Dialog.Root open={persona !== null} onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/70 backdrop-blur-sm" />
-        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[min(560px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-border-strong bg-surface p-5 shadow-2xl focus:outline-none">
+        <Dialog.Overlay className="fixed inset-0 z-[300] bg-black/70 backdrop-blur-sm" />
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-[310] w-[min(560px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-border-strong bg-surface p-5 shadow-2xl focus:outline-none">
           {persona && <Form key={persona.id || "new"} persona={persona} onClose={onClose} onSave={onSave} onDelete={onDelete} />}
         </Dialog.Content>
       </Dialog.Portal>

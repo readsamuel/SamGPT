@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  ArrowRight, Brain, ChevronDown, Gauge, History, MessageSquare, Pencil, Play, Plus, RotateCcw, Search,
+  ArrowRight, Bot, Brain, ChevronDown, Gauge, History, MessageSquare, Pencil, Play, Plus, RotateCcw, Search,
   Send, Square, Trash2, Users,
 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
@@ -49,6 +49,8 @@ export function RoundtableApp() {
   const [history, setHistory] = useState<RoundtableSummary[]>([]);
   const [turnNo, setTurnNo] = useState(0);
   const [seatDrag, setSeatDrag] = useState(false);
+  const [libWidth, setLibWidth] = usePanelWidth("roundtable.library", 284, 220, 460);
+  const [logWidth, setLogWidth] = usePanelWidth("roundtable.transcript", 440, 320, 900);
   const runId = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const vizRef = useRef<TableVizHandle>(null);
@@ -280,7 +282,8 @@ export function RoundtableApp() {
     <div className="flex h-full">
       {/* ---- persona library ---- */}
       <aside
-        className={cn("relative flex h-full w-[284px] shrink-0 flex-col border-r border-border bg-surface transition-colors", seatDrag && "bg-danger/5")}
+        className={cn("relative flex h-full shrink-0 flex-col border-r border-border bg-surface transition-colors", seatDrag && "bg-danger/5")}
+        style={{ width: libWidth }}
         onDragOver={(e) => { if (e.dataTransfer.types.includes("application/x-seat")) { e.preventDefault(); setSeatDrag(true); } }}
         onDragLeave={() => setSeatDrag(false)}
         onDrop={(e) => { const id = e.dataTransfer.getData("application/x-seat"); setSeatDrag(false); if (id) unseat(id); }}
@@ -311,6 +314,7 @@ export function RoundtableApp() {
             Drop to take them off the table
           </div>
         )}
+        <ResizeHandle side="right" width={libWidth} onResize={setLibWidth} label="Resize the persona panel" />
       </aside>
 
       <main className="relative flex min-w-0 flex-1 flex-col bg-background">
@@ -321,6 +325,11 @@ export function RoundtableApp() {
           <StatusPill names={names} phase={running ? phase : null} liveTps={liveTps} />
           <div className="ml-auto flex items-center gap-1">
             <HistoryMenu items={history} onOpen={openRecord} onDelete={deleteRecord} disabled={running} />
+            <Tooltip label="Agent: the model runs code in a sandbox">
+              <Link href="/agent" className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-subtle transition-colors hover:bg-surface-3 hover:text-foreground">
+                <Bot className="h-4 w-4" /> <span className="hidden md:inline">Agent</span>
+              </Link>
+            </Tooltip>
             <Tooltip label="Back to chat">
               <Link href="/" className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-subtle transition-colors hover:bg-surface-3 hover:text-foreground">
                 <MessageSquare className="h-4 w-4" /> <span className="hidden md:inline">Chat</span>
@@ -416,7 +425,8 @@ export function RoundtableApp() {
           </section>
 
           {/* ---- transcript ---- */}
-          <section className="flex w-[440px] shrink-0 flex-col border-l border-border bg-surface/60">
+          <section className="relative flex shrink-0 flex-col border-l border-border bg-surface/60" style={{ width: logWidth }}>
+            <ResizeHandle side="left" width={logWidth} onResize={setLogWidth} label="Resize the transcript" />
             <div className="flex h-11 shrink-0 items-center justify-between border-b border-border px-4">
               <span className="text-[13px] font-medium">Transcript</span>
               <span className="font-mono text-[11px] text-subtle">{entries.filter((e) => e.kind === "turn").length} turns</span>
@@ -578,7 +588,7 @@ function UserLine({ text, pending }: { text: string; pending?: boolean }) {
   );
 }
 
-function Segment({ label, options, value, onChange, disabled }: {
+export function Segment({ label, options, value, onChange, disabled }: {
   label: React.ReactNode; options: { value: string; label: string }[]; value: string; onChange: (v: string) => void; disabled?: boolean;
 }) {
   return (
@@ -642,5 +652,60 @@ function HistoryMenu({ items, onOpen, onDelete, disabled }: {
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
+  );
+}
+
+// A side panel's width, remembered in this browser. Returns [width, set(width | null)]; null resets it.
+function usePanelWidth(key: string, initial: number, min: number, max: number) {
+  const clamp = useCallback((n: number) => Math.round(Math.min(max, Math.max(min, n))), [min, max]);
+  const [width, setWidth] = useState(() => {
+    const saved = Number(typeof window === "undefined" ? NaN : window.localStorage.getItem(key));
+    return Number.isFinite(saved) && saved > 0 ? clamp(saved) : initial;
+  });
+  const set = useCallback((n: number | null) => {
+    const next = n === null ? initial : clamp(n);
+    setWidth(next);
+    try { window.localStorage.setItem(key, String(next)); } catch { /* private mode */ }
+  }, [key, initial, clamp]);
+  return [width, set] as const;
+}
+
+// A thin grip on a panel's inner edge: drag to resize, double-click to reset.
+function ResizeHandle({ side, width, onResize, label }: {
+  side: "left" | "right"; width: number; onResize: (n: number | null) => void; label: string;
+}) {
+  const start = useRef<{ x: number; w: number } | null>(null);
+  const [active, setActive] = useState(false);
+  const dir = side === "right" ? 1 : -1;
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={label}
+      aria-valuenow={width}
+      tabIndex={0}
+      title="Drag to resize · double-click to reset"
+      className={cn("group absolute inset-y-0 z-30 w-2 cursor-col-resize touch-none outline-none", side === "right" ? "-right-1" : "-left-1")}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        start.current = { x: e.clientX, w: width };
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setActive(true);
+        document.body.style.cursor = "col-resize";
+        document.body.style.userSelect = "none";
+      }}
+      onPointerMove={(e) => { if (start.current) onResize(start.current.w + (e.clientX - start.current.x) * dir); }}
+      onPointerUp={() => { start.current = null; setActive(false); document.body.style.cursor = ""; document.body.style.userSelect = ""; }}
+      onPointerCancel={() => { start.current = null; setActive(false); document.body.style.cursor = ""; document.body.style.userSelect = ""; }}
+      onDoubleClick={() => onResize(null)}
+      onKeyDown={(e) => {
+        if (e.key === "ArrowLeft") { e.preventDefault(); onResize(width - 16 * dir); }
+        if (e.key === "ArrowRight") { e.preventDefault(); onResize(width + 16 * dir); }
+      }}
+    >
+      <div className={cn("mx-auto h-full w-px transition-colors group-hover:bg-accent/60 group-focus-visible:bg-accent",
+        active ? "bg-accent" : "bg-transparent")} />
+    </div>
   );
 }

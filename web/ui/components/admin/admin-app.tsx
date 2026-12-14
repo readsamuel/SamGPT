@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, MessageSquare, Users } from "lucide-react";
+import { ArrowLeft, Bot, MessageSquare, Users } from "lucide-react";
 import Link from "next/link";
 import { Tabs } from "radix-ui";
 import { useEffect, useMemo, useState } from "react";
@@ -60,7 +60,10 @@ export function AdminApp() {
             <div className="ml-3 hidden items-center gap-2 rounded-full border border-border bg-surface px-3 py-1 text-xs text-muted sm:inline-flex">
               <StatusDot tone={d.tone} pulse={d.busy} /> {d.label}
             </div>
-            <Link href="/roundtable" className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[13px] text-muted transition-colors hover:bg-surface-3 hover:text-foreground">
+            <Link href="/agent" className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[13px] text-muted transition-colors hover:bg-surface-3 hover:text-foreground">
+              <Bot className="h-3.5 w-3.5" /> Agent
+            </Link>
+            <Link href="/roundtable" className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[13px] text-muted transition-colors hover:bg-surface-3 hover:text-foreground">
               <Users className="h-3.5 w-3.5" /> Roundtable
             </Link>
             <Link href="/" className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-strong bg-surface-2 px-3 text-[13px] text-foreground transition-colors hover:bg-surface-3">

@@ -1,14 +1,17 @@
-# Qwen4-35B-A3B (abliterated)
+# Qwen4-35B-A3B (abliterated and original)
 
 Run [huihui-ai/Huihui-Qwen4-35B-A3B-abliterated](https://huggingface.co/huihui-ai/Huihui-Qwen4-35B-A3B-abliterated) on an
 RTX 3060 (12 GB) with [llama-cpp-python](https://github.com/abetlen/llama-cpp-python).
+The same code also runs Qwen's original model ([unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF),
+same quantisation, settings and speed) with `--original`.
 
 The model is Qwen4-35B-A3B with its refusals removed ("abliteration": huihui changed layers 3–31). So it will answer
 things the official Qwen models decline, and it hasn't been through safety tuning. Check what it says.
 
 | File | What it does |
 |---|---|
-| `download.py` | Downloads the 4-bit GGUF (~35 GB) into the Hugging Face cache |
+| `download.py` | Downloads the 4-bit GGUF (~35 GB) into the Hugging Face cache (`--original` for Qwen's own model) |
+| `qwen4_paths.py` | Where each version lives on Hugging Face |
 | `qwen4_model.py` | Loads the model and streams replies, splitting reasoning from the answer |
 | `chat_qwen4.py` | Chat in the terminal |
 | `build_llama_cpp.sh` | Builds llama-cpp-python with CUDA for the RTX 3060 |
@@ -43,6 +46,7 @@ it uses ~10 GB of VRAM and runs at ~34 tokens/s. 24 was no faster; 30 was ~18 to
 ```bash
 source ../.venv/bin/activate
 python download.py                   # ~35 GB, resumes if interrupted
+python download.py --original        # Qwen's original model: only ~24 GB more, since the second file is shared
 ```
 
 llama-cpp-python must be built with CUDA, from its main branch: the 0.3.38 release bundles a llama.cpp from before
@@ -58,6 +62,7 @@ bash build_llama_cpp.sh               # ~10 min; ends with "GPU offload: True"
 ```bash
 python chat_qwen4.py                          # interactive
 python chat_qwen4.py "Why is the sky blue?"   # one question
+python chat_qwen4.py --original               # Qwen's original model
 python chat_qwen4.py --effort high "What's 17 × 23?"
 ```
 

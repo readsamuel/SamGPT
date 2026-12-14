@@ -40,8 +40,9 @@ import llama_cpp  # noqa: E402  (after the CUDA libraries are loaded)
 import llama_cpp.llama_cpp as llama_lib  # noqa: E402
 from huggingface_hub import snapshot_download  # noqa: E402
 
-REPO = "huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF"
-DEFAULT_QUANT = "UD-Q4_K_M"
+from qwen4_paths import ABLITERATED, DEFAULT_QUANT, ORIGINAL, subdir  # noqa: E402
+
+REPO = ABLITERATED
 DEFAULT_CPU_MOE_LAYERS = 26   # of 40 (measured best on the 3060: ~34 tok/s); lower = more experts on the GPU = faster, but needs more VRAM
 EFFORTS = ("off", "low", "high", "xhigh")  # how much the model reasons before answering
 
@@ -51,15 +52,17 @@ SAMPLING = dict(temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, repeat_penalty
 gpu_lock = threading.Lock()  # one generation at a time
 
 
-def model_path(quant: str = DEFAULT_QUANT) -> str:
+def model_path(quant: str = DEFAULT_QUANT, repo: str = REPO) -> str:
     """The first .gguf file of the downloaded quantisation (llama.cpp finds the other parts itself)."""
+    folder = subdir(repo, quant)
     try:
-        root = snapshot_download(REPO, allow_patterns=[f"unsloth/{quant}/*"], local_files_only=True)
+        root = snapshot_download(repo, allow_patterns=[f"{folder}/*"], local_files_only=True)
     except Exception:
         root = ""
-    parts = sorted(glob.glob(f"{root}/unsloth/{quant}/*.gguf")) if root else []
+    parts = sorted(glob.glob(f"{root}/{folder}/*.gguf")) if root else []
     if not parts:
-        raise SystemExit(f"{quant} isn't downloaded yet: run  python download.py --quant {quant}")
+        flag = " --original" if repo == ORIGINAL else ""
+        raise SystemExit(f"{quant} isn't downloaded yet: run  python download.py{flag} --quant {quant}")
     return parts[0]
 
 
@@ -93,8 +96,8 @@ def _cpu_moe_overrides(layers: int):
 
 
 def load(quant: str = DEFAULT_QUANT, cpu_moe_layers: int = DEFAULT_CPU_MOE_LAYERS, n_ctx: int = 16384,
-         verbose: bool = False) -> llama_cpp.Llama:
-    path = model_path(quant)
+         verbose: bool = False, repo: str = REPO) -> llama_cpp.Llama:
+    path = model_path(quant, repo)
     overrides = _cpu_moe_overrides(cpu_moe_layers)
     default_params = llama_lib.llama_model_default_params
 

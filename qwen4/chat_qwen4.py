@@ -53,6 +53,7 @@ def main() -> None:
     parser.add_argument("--temperature", type=float, default=None, help="default: Qwen's recommendation, 1.0")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--quant", default=qwen4_model.DEFAULT_QUANT)
+    parser.add_argument("--original", action="store_true", help="Qwen's original model rather than the abliterated one")
     parser.add_argument("--cpu-moe-layers", type=int, default=qwen4_model.DEFAULT_CPU_MOE_LAYERS,
                         help=f"layers whose experts stay in RAM (default {qwen4_model.DEFAULT_CPU_MOE_LAYERS} of 40); "
                              "fewer is faster but needs more VRAM")
@@ -60,9 +61,10 @@ def main() -> None:
     parser.add_argument("--verbose", action="store_true", help="show llama.cpp's loading log")
     args = parser.parse_args()
 
-    print(f"loading {qwen4_model.REPO} ({args.quant})...", flush=True)
+    repo = qwen4_model.ORIGINAL if args.original else qwen4_model.ABLITERATED
+    print(f"loading {repo} ({args.quant})...", flush=True)
     t0 = time.time()
-    llm = qwen4_model.load(args.quant, args.cpu_moe_layers, args.ctx, args.verbose)
+    llm = qwen4_model.load(args.quant, args.cpu_moe_layers, args.ctx, args.verbose, repo=repo)
     print(f"loaded in {time.time() - t0:.0f}s\n", flush=True)
 
     system = [{"role": "system", "content": args.system}] if args.system else []

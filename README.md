@@ -7,7 +7,7 @@ Each has its own README and `requirements.txt`, and its commands are run from in
 |---|---|
 | [`samgpt/`](samgpt/README.md) | SamGPT: a small GPT language model trained from scratch, then chat fine-tuned |
 | [`qwen/`](qwen/README.md) | Qwen3.5-9B: an open 9B model run locally in 4-bit |
-| [`qwen4/`](qwen4/README.md) | Qwen4-35B-A3B (abliterated): a 35B mixture-of-experts model in 4-bit GGUF, split across GPU and RAM |
+| [`qwen4/`](qwen4/README.md) | Qwen4-35B-A3B, abliterated and original: a 35B mixture-of-experts model in 4-bit GGUF, split across GPU and RAM |
 | [`web/`](web/README.md) | Dashboard: chat with the Qwen models in the browser, plus an admin page for loading models and watching the PC. Starts with the PC at http://100.97.9.97:3000 |
 
 ## Working from the Mac with `./remote`

@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from server import registry, roundtable, store, system
+from server import agent, registry, roundtable, sandbox, store, system
 from server.helpers import Helpers
 from server.knowledge import TITLE_PROMPT, ChatIndex, Memory, Summaries, chat_turns, clean_title, fold_point
 from server.manager import LoadError, Manager
@@ -83,6 +83,7 @@ async def name_chat(cid: str) -> None:
 async def lifespan(_app):
     tasks = [asyncio.create_task(sampler()), asyncio.create_task(manager.idle_watch())]
     store.log_event("server", "Dashboard server started")
+    sandbox.clean_stale()
     if store.load_settings()["helpers_enabled"]:
         tasks.append(asyncio.create_task(start_helpers()))
     startup = store.load_settings()["startup_model"]
@@ -555,3 +556,145 @@ def delete_roundtable(rid: str):
     if not roundtable.delete_run(rid):
         raise HTTPException(404, "no such roundtable")
     return {"deleted": rid}
+
+
+# ---- agent: the model calls tools that run in the sandbox ----
+class AgentBody(BaseModel):
+    task: str
+    model: str | None = None
+    max_steps: int = 10
+    reasoning: str | None = None
+    auto_approve: bool = False
+
+
+class ApproveBody(BaseModel):
+    call_id: str
+    allow: bool
+
+
+class AutoBody(BaseModel):
+    auto_approve: bool
+
+
+def agent_info(model_id: str) -> dict:
+    spec = registry.MODELS[model_id]
+    mode = agent.sandbox_mode(spec)
+    return {"model": model_id, "mode": mode, "abliterated": bool(spec.get("uncensored", True)),
+            "tools": [{"name": t["name"], "needs_approval": t["needs_approval"]} for t in agent.tools_for(mode)],
+            "limits": {"timeout_s": sandbox.TIMEOUT_S, "memory_gb": sandbox.MEMORY_BYTES // 1024 ** 3,
+                       "file_mb": sandbox.FILE_BYTES // 1024 ** 2, "scratch_mb": sandbox.SCRATCH_LIMIT // 1024 ** 2}}
+
+
+@app.get("/api/agent/info")
+def agent_info_route(model: str):
+    if model not in registry.MODELS:
+        raise HTTPException(404, "unknown model")
+    return agent_info(model)
+
+
+@app.post("/api/agent")
+async def agent_run(body: AgentBody):
+    settings = store.load_settings()
+    model_id = body.model or manager.ready_model or settings["default_model"]
+    if model_id not in registry.MODELS:
+        raise HTTPException(400, f"unknown model {model_id!r}")
+    task = body.task.strip()
+    if not task:
+        raise HTTPException(400, "give the agent a task")
+    spec, cfg = registry.MODELS[model_id], settings["model_config"][model_id]
+    reasoning = body.reasoning if body.reasoning in spec["reasoning"] else spec["default_reasoning"]
+    rid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+
+    async def stream():
+        async for ev in agent.run(manager, rid=rid, model_id=model_id, spec=spec, identity=identity_for(spec),
+                                  task=task[:8000], max_steps=max(1, min(30, body.max_steps)), reasoning=reasoning,
+                                  temperature=min(cfg["temperature"], 0.7), max_tokens=cfg["max_tokens"],
+                                  auto_approve=body.auto_approve, save=settings["save_conversations"]):
+            yield sse(ev)
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@app.post("/api/agent/{rid}/approve")
+def agent_approve(rid: str, body: ApproveBody):
+    fut = agent.runs.approvals.get(rid, {}).get(body.call_id)
+    if fut is None or fut.done():
+        raise HTTPException(404, "nothing waiting for approval there")
+    fut.set_result(body.allow)
+    return {"ok": True}
+
+
+@app.post("/api/agent/{rid}/auto")
+def agent_auto(rid: str, body: AutoBody):
+    if not agent.runs.live(rid):
+        raise HTTPException(404, "that task isn't running")
+    agent.runs.auto[rid] = body.auto_approve
+    if body.auto_approve:  # approve whatever is already waiting
+        for fut in list(agent.runs.approvals[rid].values()):
+            if not fut.done():
+                fut.set_result(True)
+    return {"ok": True}
+
+
+@app.post("/api/agent/{rid}/stop")
+async def agent_stop(rid: str):
+    if not agent.runs.live(rid):
+        return {"stopped": False}
+    agent.runs.stopping.add(rid)
+    for fut in list(agent.runs.approvals[rid].values()):
+        if not fut.done():
+            fut.set_result(False)
+    if rid in agent.runs.generating:
+        await manager.stop_generation()
+    return {"stopped": True}
+
+
+@app.get("/api/agent/runs")
+def agent_runs():
+    return agent.list_runs()
+
+
+@app.get("/api/agent/runs/{rid}")
+def agent_get_run(rid: str):
+    r = agent.get_run(rid)
+    if r is None:
+        raise HTTPException(404, "no such task")
+    return r
+
+
+@app.delete("/api/agent/runs/{rid}")
+def agent_delete_run(rid: str):
+    if not agent.delete_run(rid):
+        raise HTTPException(404, "no such task")
+    return {"deleted": rid}
+
+
+# the workspace, for you to look at and tidy (the model only reaches it through the sandbox)
+@app.get("/api/agent/files")
+def agent_files():
+    return sandbox.list_workspace()
+
+
+@app.get("/api/agent/file")
+def agent_file(path: str):
+    try:
+        p = sandbox.workspace_path(path)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not p.is_file():
+        raise HTTPException(404, "no such file")
+    data = p.read_bytes()[:200_000]
+    return {"path": path, "size": p.stat().st_size, "text": data.decode(errors="replace"),
+            "truncated": p.stat().st_size > len(data)}
+
+
+@app.delete("/api/agent/file")
+def agent_delete_file(path: str):
+    try:
+        p = sandbox.workspace_path(path)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not p.is_file():
+        raise HTTPException(404, "no such file")
+    p.unlink()
+    return {"deleted": path}
