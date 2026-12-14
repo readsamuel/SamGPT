@@ -385,9 +385,6 @@ export function ChatApp() {
             </div>
           ) : (
             <>
-              <div className="pointer-events-none absolute inset-x-0 top-14 z-10 h-28 [mask-image:linear-gradient(to_bottom,black_30%,transparent)]">
-                <NeuralViz ref={vizRef} phase={vizPhase} layers={model?.viz.layers} experts={model?.viz.experts ?? 0} active={model?.viz.active_experts} activity={activity} density="compact" className="h-full w-full opacity-80" />
-              </div>
               <div
                 ref={scrollRef}
                 onScroll={(e) => {
@@ -396,7 +393,7 @@ export function ChatApp() {
                 }}
                 className="relative flex-1 overflow-y-auto"
               >
-                <div className="mx-auto w-full max-w-3xl space-y-7 px-4 pt-24 pb-40">
+                <div className="mx-auto w-full max-w-3xl space-y-7 px-4 pt-8 pb-40">
                   {incognito && (
                     <div className="flex items-center justify-center gap-2 text-xs text-[#b9a3ff]">
                       <EyeOff className="h-3.5 w-3.5" /> Incognito: not saved, memory off
