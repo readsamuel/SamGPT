@@ -1,0 +1,157 @@
+// Types and helpers for the FastAPI server (web/server), reached through /api.
+
+export type Status = "idle" | "loading" | "ready" | "unloading" | "error";
+
+export interface ModelState {
+  status: Status;
+  model: string | null;
+  config: Record<string, number> | null;
+  pid: number | null;
+  since: number;
+  error: string | null;
+  load_started: number | null;
+  expected_load_s: number | null;
+  vram_before_gb: number | null;
+  vram_model_gb: number | null;
+  active: string | null;
+  queued: number;
+  idle_s: number | null;
+  loaded_at: number | null;
+  last_unload: {
+    model: string; reason: string; how: string; verified: boolean;
+    freed_gb: number | null; vram_now_gb: number | null; seconds: number; t: number;
+  } | null;
+}
+
+export interface GpuInfo {
+  name: string; util: number | null; mem_util: number | null;
+  vram_used_gb: number | null; vram_total_gb: number | null; temp_c: number | null;
+  power_w: number | null; power_limit_w: number | null; fan: number | null;
+  clock_mhz: number | null; mem_clock_mhz: number | null;
+}
+
+export interface SystemSample {
+  t: number; cpu: number; cpu_cores: number[]; cpu_count: number; load: number[];
+  ram_used_gb: number; ram_total_gb: number; ram_cache_gb: number; swap_used_gb: number;
+  disk_used_gb: number; disk_total_gb: number; net_rx_mbps: number; net_tx_mbps: number;
+  uptime_s: number; gpu: GpuInfo | null;
+  worker: { pid: number; rss_gb: number; cpu: number; threads: number } | null;
+}
+
+export interface ConfigField {
+  key: string; label: string; type: "int" | "float" | "select";
+  min?: number; max?: number; step?: number; options?: number[];
+  default: number; help?: string; reload?: boolean;
+}
+
+export interface ModelInfo {
+  id: string; name: string; tagline: string; backend: string; project: string; description: string;
+  params: string; quant: string; est_vram_gb: number; est_ram_gb: number;
+  reasoning: string[]; default_reasoning: string; uncensored: boolean;
+  viz: { layers: number; experts: number; active_experts: number };
+  config: ConfigField[]; values: Record<string, number>; loaded: boolean; last_load_s: number | null;
+}
+
+export interface Settings {
+  startup_model: string | null; default_model: string; idle_unload_minutes: number;
+  save_conversations: boolean; system_prompt: string; model_config: Record<string, Record<string, number>>;
+  helpers_enabled: boolean; helper_threads: number; memory_enabled: boolean; smart_titles: boolean;
+}
+
+export interface HelpersState {
+  status: "stopped" | "loading" | "ready" | "error";
+  pid: number | null; error: string | null; load_seconds: number | null; since: number; threads: number | null;
+  queued: number; running: string | null;
+  stats: { embed: { count: number; seconds: number }; complete: { count: number; seconds: number; tokens: number } };
+  last_job: { op: string; seconds: number; t: number } | null;
+  models: { role: string; name: string; quant: string; size_gb: number; does: string }[];
+  process: { rss_gb: number; cpu: number; threads: number } | null;
+}
+
+export interface Fact { id: string; text: string; t: number; source: string | null; how: string; source_title?: string | null }
+export interface SearchHit { id: string; title: string; updated: number; score: number; snippet: string; message: number; role: string }
+
+export interface GenStats {
+  prompt_tokens: number | null; completion_tokens: number; ttft: number; seconds: number;
+  tokens_per_second: number | null;
+}
+
+export interface Message {
+  role: "user" | "assistant";
+  content: string;
+  reasoning?: string;
+  model?: string;
+  stats?: GenStats | null;
+  stopped?: boolean;
+  error?: string;
+  memories?: string[];
+  t?: number;
+}
+
+export interface ConversationSummary { id: string; title: string; model: string | null; updated: number; messages: number }
+export interface ContextInfo {
+  prompt_tokens: number; budget: number; window: number; max_tokens: number; dropped: number;
+  summarized: number; summarizing?: boolean; completion_tokens?: number | null; estimated?: boolean;
+}
+export interface Conversation {
+  id: string; title: string; model: string; created: number; updated: number; messages: Message[];
+  context?: ContextInfo; summary?: { covers: number; t: number };
+}
+export interface SummaryEvent { key: string; status: "running" | "done" | "failed"; covers?: number; estimate?: number | null }
+
+export interface PerfEntry extends GenStats { t: number; model: string; reasoning: string; cancelled: boolean }
+export interface PerfSummary { requests: number; avg_tps: number; median_tps: number; best_tps: number; avg_ttft: number; tokens: number }
+export interface ActivityEvent { t: number; kind: string; message: string; model?: string; [k: string]: unknown }
+
+export type ChatEvent =
+  | { type: "start"; conversation_id: string | null; model: string; reasoning: string; saved: boolean; memories?: { id: string; text: string }[] }
+  | { type: "status"; status: "loading" | "queued" | "generating"; message?: string; model?: string; expected_s?: number | null }
+  | ({ type: "context" } & ContextInfo)
+  | { type: "reasoning" | "content"; text: string }
+  | { type: "done"; stats: GenStats; cancelled: boolean }
+  | { type: "error"; message: string };
+
+export class ApiError extends Error {}
+
+export async function api<T>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    ...init,
+    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+    body: init?.json !== undefined ? JSON.stringify(init.json) : init?.body,
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try { detail = (await res.json()).detail ?? detail; } catch { /* not JSON */ }
+    throw new ApiError(typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+  return res.json() as Promise<T>;
+}
+
+/** POST a chat request and yield the server-sent events as they arrive. */
+export async function* streamChat(body: unknown, signal: AbortSignal): AsyncGenerator<ChatEvent> {
+  const res = await fetch("/api/chat", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal,
+  });
+  if (!res.ok || !res.body) {
+    let detail = res.statusText;
+    try { detail = (await res.json()).detail ?? detail; } catch { /* not JSON */ }
+    throw new ApiError(detail);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let i: number;
+    while ((i = buf.indexOf("\n\n")) !== -1) {
+      const chunk = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      for (const line of chunk.split("\n")) {
+        if (line.startsWith("data: ")) yield JSON.parse(line.slice(6)) as ChatEvent;
+      }
+    }
+  }
+}

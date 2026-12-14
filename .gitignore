@@ -28,3 +28,10 @@ wandb/
 .idea/
 .vscode/
 .DS_Store
+
+# Next.js (web/ui): dependencies and builds stay on the Mac; deploy.sh ships the build
+node_modules/
+.next/
+
+# built dashboard on the PC (shipped by web/deploy.sh, not by push)
+web/ui-dist/

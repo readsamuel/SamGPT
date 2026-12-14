@@ -1,0 +1,16 @@
+[Unit]
+Description=SamGPT model server (FastAPI): loads, runs and unloads models on the GPU
+
+[Service]
+Type=simple
+WorkingDirectory=%h/SamGPT/web
+ExecStart=%h/SamGPT/.venv/bin/python -m uvicorn server.app:app --host 127.0.0.1 --port 8100 --timeout-graceful-shutdown 5
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+# Give a loaded model time to shut down cleanly and free its VRAM
+TimeoutStopSec=60
+KillMode=mixed
+
+[Install]
+WantedBy=default.target
