@@ -315,13 +315,17 @@ class Summaries:
     def __init__(self, helpers):
         self.h = helpers
         self.memory_only: dict[str, dict] = {}     # incognito session id -> summary (never written to disk)
+        self.external: dict[str, tuple] = {}         # key prefix -> (get(key), set(key, summary)), e.g. "d:" robots
         self.running: set[str] = set()
 
     def get(self, key: str | None, turns: list[dict]) -> dict | None:
         """The stored summary for this chat, if it still matches the chat's opening messages."""
         if not key:
             return None
-        if key.startswith("s:"):
+        ext = self.external.get(key[:2])
+        if ext:
+            s = ext[0](key)
+        elif key.startswith("s:"):
             s = self.memory_only.get(key)
         else:
             c = store.get_conversation(key)
@@ -351,7 +355,10 @@ class Summaries:
                     SUMMARY_PROMPT.format(previous=previous, transcript=_transcript(chunk), words=350),
                     system=SUMMARY_SYSTEM, max_tokens=600, temperature=0.0)
             summary = {"text": text.strip(), "covers": upto, "hash": turns_hash(turns[:upto]), "t": round(time.time())}
-            if key.startswith("s:"):
+            ext = self.external.get(key[:2])
+            if ext:
+                ext[1](key, summary)
+            elif key.startswith("s:"):
                 if len(self.memory_only) > 50:
                     self.memory_only.pop(next(iter(self.memory_only)))
                 self.memory_only[key] = summary
@@ -362,7 +369,7 @@ class Summaries:
                     fields["context"] = {**ctx, "prompt_tokens": estimate, "completion_tokens": 0, "estimated": True,
                                          "summarized": upto, "dropped": 0}
                 store.update_conversation(key, **fields)
-            store.log_event("summary", f"Summarised the first {upto} messages of a chat", key=key if not key.startswith("s:") else None)
+            store.log_event("summary", f"Summarised the first {upto} messages of a chat", key=key if not key.startswith(("s:", "d:")) else None)
             publish({"type": "summary", "key": key, "status": "done", "covers": upto, "estimate": estimate})
         except Exception:
             publish({"type": "summary", "key": key, "status": "failed"})

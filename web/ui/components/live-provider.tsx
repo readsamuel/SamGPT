@@ -3,7 +3,7 @@
 // One connection to the server's event stream (/api/events), shared by the whole app:
 // the model's state whenever it changes and a system reading every 2 seconds.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, type HelpersState, type ModelInfo, type ModelState, type SummaryEvent, type SystemSample } from "@/lib/api";
+import { api, type DeskbotEvent, type HelpersState, type ModelInfo, type ModelState, type SummaryEvent, type SystemSample } from "@/lib/api";
 
 interface Live {
   connected: boolean;
@@ -15,6 +15,7 @@ interface Live {
   helpers: HelpersState | null;
   chatsVersion: number;   // goes up when the server changes the chat list (e.g. the helper named a chat)
   summaryEvent: SummaryEvent | null;   // the latest news about a chat being summarised
+  onDeskbot: (fn: (e: DeskbotEvent) => void) => () => void;   // every desk robot event, as it happens
 }
 
 const LiveContext = createContext<Live | null>(null);
@@ -30,6 +31,11 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
   const [chatsVersion, setChatsVersion] = useState(0);
   const [summaryEvent, setSummaryEvent] = useState<SummaryEvent | null>(null);
   const lastModel = useRef<string | null | undefined>(undefined);
+  const deskbotListeners = useRef(new Set<(e: DeskbotEvent) => void>());
+  const onDeskbot = useCallback((fn: (e: DeskbotEvent) => void) => {
+    deskbotListeners.current.add(fn);
+    return () => { deskbotListeners.current.delete(fn); };
+  }, []);
 
   const refreshModels = useCallback(async () => {
     try { setModels(await api<ModelInfo[]>("/models")); } catch { /* server down: keep the last list */ }
@@ -58,6 +64,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
           setHelpers(msg.helpers);
         } else if (msg.type === "summary") {
           setSummaryEvent(msg);
+        } else if (msg.type === "deskbot") {
+          for (const fn of deskbotListeners.current) fn(msg);
         } else if (msg.type === "conversations") {
           setChatsVersion((v) => v + 1);
         } else if (msg.type === "system") {
@@ -78,8 +86,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     return () => { closed = true; clearTimeout(retry); es?.close(); };
   }, [refreshModels]);
 
-  const value = useMemo(() => ({ connected, state, system, history, models, refreshModels, helpers, chatsVersion, summaryEvent }),
-    [connected, state, system, history, models, refreshModels, helpers, chatsVersion, summaryEvent]);
+  const value = useMemo(() => ({ connected, state, system, history, models, refreshModels, helpers, chatsVersion, summaryEvent, onDeskbot }),
+    [connected, state, system, history, models, refreshModels, helpers, chatsVersion, summaryEvent, onDeskbot]);
   return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>;
 }
 

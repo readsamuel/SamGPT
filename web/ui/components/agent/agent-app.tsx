@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  Bot, Brain, Check, ChevronDown, Code2, FileText, FolderTree, Gauge, History, Lock, MessageSquare, PenLine,
+  Bot, Brain, Check, ChevronDown, CloudSun, Code2, FileText, Globe, Search, FolderTree, Gauge, History, Lock, MessageSquare, PenLine,
   Play, RefreshCw, RotateCcw, Shield, ShieldCheck, Square, Terminal, Trash2, Users, X,
 } from "lucide-react";
 import { Dialog, DropdownMenu } from "radix-ui";
@@ -33,7 +33,11 @@ const TOOL_LOOK: Record<string, { label: string; icon: typeof Terminal }> = {
   list_files: { label: "List files", icon: FolderTree },
   read_file: { label: "Read a file", icon: FileText },
   write_file: { label: "Write a file", icon: PenLine },
+  web_search: { label: "Search the web", icon: Search },
+  read_webpage: { label: "Read a web page", icon: Globe },
+  weather: { label: "Weather", icon: CloudSun },
 };
+const WEB_ARG: Record<string, string> = { web_search: "query", read_webpage: "url", weather: "place" };
 
 /** What the model wrote, without its tool calls (including one still being written). */
 function prose(text: string) {
@@ -390,6 +394,7 @@ function ToolCard({ call, onDecide, onAlways }: { call: LiveCall; onDecide: (id:
         {(call.name === "read_file" || call.name === "write_file" || call.name === "list_files") && (
           <span className="truncate font-mono text-[11.5px] text-subtle">{a.path || "/work"}</span>
         )}
+        {WEB_ARG[call.name] && <span className="truncate text-[12px] text-muted">{String(a[WEB_ARG[call.name]] ?? "")}</span>}
         <span className={cn("ml-auto rounded-full border px-2 py-0.5 text-[10.5px] font-medium", badge.c)}>{badge.t}</span>
         {r && !r.denied && <span className="font-mono text-[10.5px] text-subtle">{r.seconds}s</span>}
       </div>
@@ -439,7 +444,10 @@ function SandboxPanel({ info, mode, modelName, files, onRefresh, onOpen, onDelet
         )}
         <ul className="mt-3 space-y-1.5 text-[12px] text-subtle">
           <li className="flex gap-2"><span className="text-success">✓</span> Enforced by the Linux kernel (bubblewrap), not by asking the model</li>
-          <li className="flex gap-2"><span className="text-success">✓</span> No internet, and no way to reach the dashboard</li>
+          <li className="flex gap-2"><span className="text-success">✓</span> Code has no internet, and no way to reach the dashboard</li>
+          {info?.tools.some((t) => t.name in WEB_ARG) && (
+            <li className="flex gap-2"><span className="text-cyan">◆</span> Web tools run on the server, public internet only: the model gets text back, never a connection</li>
+          )}
           <li className="flex gap-2"><span className="text-success">✓</span> Can't see your home folder, chats or Windows drives</li>
           {info && <li className="flex gap-2"><span className="text-success">✓</span> {info.limits.timeout_s}s per run · {info.limits.memory_gb} GB memory · {info.limits.file_mb} MB per file</li>}
         </ul>

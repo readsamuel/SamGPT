@@ -13,6 +13,7 @@ import { MemoryPanel } from "./memory-panel";
 import { ModelsPanel } from "./models-panel";
 import { Overview } from "./overview";
 import { PerfPanel } from "./perf-panel";
+import { RobotsPanel } from "./robots-panel";
 import { SettingsPanel } from "./settings-panel";
 
 const TABS = [
@@ -21,6 +22,7 @@ const TABS = [
   { id: "memory", label: "Memory" },
   { id: "performance", label: "Performance" },
   { id: "settings", label: "Settings" },
+  { id: "robots", label: "Robots" },
   { id: "activity", label: "Activity" },
 ];
 
@@ -91,6 +93,7 @@ export function AdminApp() {
           <Tabs.Content value="memory"><Title t="Memory" s="What the models know about you, and where they learned it." /><MemoryPanel settings={settings} onSettings={setSettings} /></Tabs.Content>
           <Tabs.Content value="performance"><Title t="Performance" s="How fast each model has been answering." /><PerfPanel /></Tabs.Content>
           <Tabs.Content value="settings"><Title t="Settings" s="Saved on the PC in web/data/settings.json." /><SettingsPanel settings={settings} onSettings={setSettings} /></Tabs.Content>
+          <Tabs.Content value="robots"><Title t="Robots" s="Desk robots calling the deskbot endpoint, live: who's connected and what's being said." /><RobotsPanel /></Tabs.Content>
           <Tabs.Content value="activity"><Title t="Activity" s="Loads, unloads, errors and restarts." /><Activity /></Tabs.Content>
         </main>
       </Tabs.Root>

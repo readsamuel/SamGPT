@@ -1,9 +1,9 @@
 "use client";
 
-import { AlertTriangle, Brain, BookMarked, ChevronRight, RotateCcw, Sparkles } from "lucide-react";
+import { AlertTriangle, Brain, BookMarked, ChevronRight, CloudSun, FileText, Globe, Link2, RotateCcw, Search, Sparkles } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useState } from "react";
-import type { Message } from "@/lib/api";
+import type { Message, ToolUse } from "@/lib/api";
 import { cn, fmtNum } from "@/lib/utils";
 import { CopyButton, Markdown } from "./markdown";
 import { Tooltip } from "../ui";
@@ -46,6 +46,50 @@ function Thinking({ text, live, seconds }: { text: string; live: boolean; second
   );
 }
 
+const TOOL_ICON: Record<string, typeof Globe> = { web_search: Search, read_webpage: FileText, weather: CloudSun };
+
+/** The web lookups behind a reply: what it searched and read, then the pages it drew on. */
+function WebActivity({ tools, live }: { tools: ToolUse[]; live: boolean }) {
+  const [open, setOpen] = useState(false);
+  const sources = Array.from(new Map(tools.flatMap((t) => t.sources ?? []).filter((s) => s.url).map((s) => [s.url, s])).values());
+  const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
+  return (
+    <div className="mb-3 space-y-1.5">
+      {tools.map((t, i) => {
+        const Icon = TOOL_ICON[t.name] ?? Globe;
+        const running = live && t.ok === undefined;
+        return (
+          <div key={i} className="flex items-center gap-2 text-[13px] text-muted">
+            <Icon className={cn("h-3.5 w-3.5 shrink-0", running ? "text-cyan" : t.ok === false ? "text-warning" : "text-subtle")} />
+            <span className={cn("min-w-0 truncate", running && "shimmer-text")}>{t.label}</span>
+            {t.ok === false && <span className="shrink-0 text-[12px] text-warning/80">· didn't work</span>}
+            {t.ok && t.summary && <span className="shrink-0 text-[12px] text-subtle">· {t.summary}</span>}
+          </div>
+        );
+      })}
+      {sources.length > 0 && !live && (
+        <div>
+          <button type="button" onClick={() => setOpen((o) => !o)}
+            className="inline-flex items-center gap-1.5 text-[12.5px] text-subtle transition-colors hover:text-muted">
+            <Link2 className="h-3.5 w-3.5" /> {sources.length} {sources.length === 1 ? "source" : "sources"}
+            <ChevronRight className={cn("h-3 w-3 transition-transform", open && "rotate-90")} />
+          </button>
+          {open && (
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {sources.map((s) => (
+                <a key={s.url} href={s.url} target="_blank" rel="noreferrer noopener" title={s.title}
+                  className="max-w-[260px] truncate rounded-md border border-border bg-surface-2 px-2 py-1 text-[12px] text-muted transition-colors hover:border-border-strong hover:text-foreground">
+                  <span className="text-subtle">{host(s.url)}</span> · {s.title || s.url}
+                </a>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface Props {
   message: Message;
   modelName?: string;
@@ -81,7 +125,8 @@ export function MessageView({ message, modelName, streaming, phase, statusText, 
         {message.reasoning ? (
           <Thinking text={message.reasoning} live={!!streaming && phase === "thinking"} seconds={thinkingSeconds} />
         ) : null}
-        {empty && streaming && (
+        {message.tools && message.tools.length > 0 && <WebActivity tools={message.tools} live={!!streaming} />}
+        {empty && streaming && (!message.tools?.length || message.tools.every((t) => t.ok !== undefined)) && (
           <div className="flex h-7 items-center gap-2 text-[13px] text-muted">
             <span className="flex gap-1">
               {[0, 1, 2].map((i) => (
