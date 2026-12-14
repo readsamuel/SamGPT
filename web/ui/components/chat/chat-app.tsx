@@ -1,6 +1,6 @@
 "use client";
 
-import { EyeOff, Gauge, PanelLeftOpen, Users } from "lucide-react";
+import { Bot, EyeOff, Gauge, PanelLeftOpen, Users } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -355,6 +355,11 @@ export function ChatApp() {
                 >
                   <EyeOff className="h-4 w-4" /> <span className="hidden md:inline">Incognito</span>
                 </button>
+              </Tooltip>
+              <Tooltip label="Agent: the model runs code in a sandbox to get a task done">
+                <Link href="/agent" className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-subtle transition-colors hover:bg-surface-3 hover:text-foreground">
+                  <Bot className="h-4 w-4" /> <span className="hidden md:inline">Agent</span>
+                </Link>
               </Tooltip>
               <Tooltip label="Roundtable: several personas work on a task together">
                 <Link href="/roundtable" className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-subtle transition-colors hover:bg-surface-3 hover:text-foreground">

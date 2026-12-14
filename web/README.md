@@ -58,6 +58,17 @@ browser ──► Next.js (ui/, port 3000, all interfaces) ──/api/*──►
   - While it runs you can add a message, which the table sees after the current turn, or stop it. Closing the page stops it too.
   - The animation shows each persona as its own small network round a shared task core. The speaker fires with every token, and handoffs fly between personas as glowing packets.
   - Each turn is a normal reply, so a chat sent at the same time waits its turn. Turns are short (up to 700 tokens; 1,800 for the final answer, more with reasoning on).
+- **Agent** (`/agent`). The model works on a task step by step, calling tools: run Python, run a shell command, list, read and write files.
+  - Every tool runs in a [bubblewrap](https://github.com/containers/bubblewrap) sandbox (`server/sandbox.py`), enforced by the Linux kernel rather than by the prompt.
+    Inside it there is only the system (`/usr`) and the project's Python venv, both read-only, plus `/work` and `/scratch`.
+    There is no network (it can't reach the internet or the dashboard itself), no home folder, no `/mnt` Windows drives, and no other processes.
+    A seccomp filter refuses VM sockets (how WSL talks to Windows) and io_uring. Each run is limited to 60 s, 4 GB of memory and 64 MB per file.
+  - **Abliterated models are always read-only.** `/work` (the agent workspace, `web/data/agent/workspace`) is mounted read-only for them, and the only writable places are `/scratch` and `/tmp`, which are in RAM (`/dev/shm`, tmpfs) and deleted when the task ends.
+    So nothing on disk can change. The server picks this from the registry (`uncensored`), and nothing in the request, the prompt or the model's output can change it.
+    A model gets workspace access only if its registry entry says `"uncensored": False`.
+  - Other models (Qwen4 original, Qwen3.5 9B) may create and change files in `/work`, and nowhere else.
+  - Running code and writing files ask for your approval first, unless you turn on Auto-approve or click "Allow all for this task". Listing and reading don't ask.
+  - The side panel shows which sandbox the selected model gets, and the workspace's files, which you can open or delete.
 - **Model settings.** Settings marked ↻ (context length, experts in RAM, quantisation) need a reload. The Models tab shows when the running model's settings differ from the saved ones.
 
 ## What is saved
@@ -73,6 +84,8 @@ Everything is saved on the PC in `web/data/`. This folder is not synced to the M
 | `memory.json`, `memory_vectors.npz` | Remembered facts and their embeddings. Manage them in the Memory tab. |
 | `index/<chat>.npz` | Each saved chat's embeddings for search, including pieces of its text. Deleted with the chat. |
 | `roundtables/*.json` | Finished or stopped roundtables: the task, personas, every turn and the final answer. Not saved when saving chats is off. Delete them from History. |
+| `agent/runs/*.json` | Agent tasks: each step, the tool calls with their output, and the answer. Not saved when saving chats is off. Delete them from History. |
+| `agent/workspace/` | Files the agent made (only non-abliterated models can write here) |
 | `personas.json` | Personas you made or customised |
 | `logs/<model>.log`, `logs/helpers.log` | Each worker's library output (llama.cpp / transformers) |
 

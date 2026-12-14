@@ -5,14 +5,16 @@ code of its project folder (qwen/ or qwen4/). To add a model, add an entry here 
 backend in worker.py.
 """
 
+import copy
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 
 MODELS: dict[str, dict] = {
     "qwen4-35b-a3b": {
-        "name": "Qwen4 35B-A3B",
+        "name": "Qwen4 35B-A3B Abliterated",
         "tagline": "Abliterated · mixture of experts",
+        "weights": "abliterated",
         "identity": "You are Qwen4 35B-A3B, a large language model from the Qwen family, originally developed by "
                     "Alibaba Cloud's Qwen team. This copy is huihui-ai's abliterated version (its refusals removed), "
                     "a mixture-of-experts model with 35B parameters and 3B active per token.",
@@ -69,6 +71,22 @@ MODELS: dict[str, dict] = {
         ],
     },
 }
+
+
+# Qwen's original Qwen4 (not abliterated): the same architecture, quantisation and settings, other weights.
+_original = copy.deepcopy(MODELS["qwen4-35b-a3b"])
+_original.update({
+    "name": "Qwen4 35B-A3B",
+    "tagline": "Original · mixture of experts",
+    "weights": "original",
+    "identity": "You are Qwen4 35B-A3B, a large language model from the Qwen family, developed by Alibaba Cloud's "
+                "Qwen team: a mixture-of-experts model with 35B parameters and 3B active per token.",
+    "description": "Qwen's original Qwen4-35B-A3B in 4-bit GGUF (unsloth's UD-Q4_K_M). Same speed and memory as the "
+                   "abliterated version, and keeps Qwen's normal safety behaviour, so the agent may let it change "
+                   "files in its workspace.",
+    "uncensored": False,
+})
+MODELS = {"qwen4-35b-a3b-original": _original, **MODELS}
 
 
 def defaults(model_id: str) -> dict:

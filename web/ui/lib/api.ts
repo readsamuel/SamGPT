@@ -186,3 +186,30 @@ export async function* streamEvents<T>(url: string, body: unknown, signal: Abort
     }
   }
 }
+
+// ---- agent ----
+export type SandboxMode = "workspace" | "read-only";
+export interface AgentInfo {
+  model: string; mode: SandboxMode; abliterated: boolean;
+  tools: { name: string; needs_approval: boolean }[];
+  limits: { timeout_s: number; memory_gb: number; file_mb: number; scratch_mb: number };
+}
+export interface ToolResult { exit_code: number | null; output: string; seconds: number; timed_out?: boolean; truncated?: boolean; denied?: boolean }
+export interface AgentCall { id: string; name: string; arguments: Record<string, unknown>; result?: ToolResult }
+export interface AgentStep { kind: "step"; content: string; reasoning?: string; stats?: GenStats | null; calls: AgentCall[]; answer?: boolean; t?: number }
+export interface AgentRunSummary { id: string; title: string; model: string; mode: SandboxMode; updated: number; steps: number; calls: number; answered: boolean }
+export interface AgentRecord {
+  id: string; title: string; task: string; model: string; mode: SandboxMode; created: number; updated: number;
+  log: AgentStep[]; answer: string | null; reason: string;
+}
+export interface WorkspaceFile { path: string; size: number; modified: number }
+
+export type AgentEvent =
+  | { type: "start"; run_id: string; model: string; mode: SandboxMode; tools: { name: string; needs_approval: boolean }[] }
+  | { type: "step"; index: number; last: boolean }
+  | { type: "tool_call"; call_id: string; name: string; arguments: Record<string, unknown>; needs_approval: boolean }
+  | { type: "tool_running"; call_id: string }
+  | ({ type: "tool_result"; call_id: string } & ToolResult)
+  | { type: "answer"; text: string }
+  | { type: "end"; reason: "answered" | "steps" | "stopped" | "error" | "closed" }
+  | Exclude<ChatEvent, { type: "start" }>;

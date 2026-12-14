@@ -44,12 +44,13 @@ def send(**msg) -> None:
 #   .fit(messages, reasoning, max_tokens) -> (messages that fit, prompt tokens, prompt budget, context window)
 #   .generate(fitted messages, reasoning, temperature, max_tokens, stats) ----
 class LlamaCppBackend:
-    def __init__(self, config: dict):
+    def __init__(self, config: dict, spec: dict):
         sys.path.insert(0, str(REPO / "qwen4"))
         import qwen4_model
         self.m = qwen4_model
         self.n_ctx = config["n_ctx"]
-        self.llm = qwen4_model.load(cpu_moe_layers=config["cpu_moe_layers"], n_ctx=config["n_ctx"])
+        repo = qwen4_model.ORIGINAL if spec.get("weights") == "original" else qwen4_model.ABLITERATED
+        self.llm = qwen4_model.load(cpu_moe_layers=config["cpu_moe_layers"], n_ctx=config["n_ctx"], repo=repo)
 
     def fit(self, messages, reasoning, max_tokens):
         effort = reasoning if reasoning in self.m.EFFORTS else "off"
@@ -64,7 +65,7 @@ class LlamaCppBackend:
 
 
 class TransformersBackend:
-    def __init__(self, config: dict):
+    def __init__(self, config: dict, spec: dict):
         sys.path.insert(0, str(REPO / "qwen"))
         import qwen_model
         self.m = qwen_model
@@ -91,7 +92,7 @@ def main() -> None:
     send(event="loading", pid=os.getpid())
     t0 = time.time()
     try:
-        backend = BACKENDS[spec["backend"]](config)
+        backend = BACKENDS[spec["backend"]](config, spec)
     except BaseException as e:
         traceback.print_exc()
         send(event="error", message=f"failed to load: {type(e).__name__}: {e}")
