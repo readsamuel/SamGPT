@@ -574,10 +574,12 @@ def deskbot_robot(ip: str):
 
 
 @app.delete("/api/deskbot/robots/{ip}")
-def deskbot_forget(ip: str):
+async def deskbot_forget(ip: str):
     if not deskbot.valid(ip):
         raise HTTPException(400, "not a Tailscale address")
-    return {"cleared": deskbot.forget_robot(ip, "dashboard")}
+    cleared = deskbot.forget_robot(ip, "dashboard")
+    await manager.drop_slot(deskbot.slot_for(ip))
+    return {"cleared": cleared}
 
 
 @app.post("/api/chat/stop")

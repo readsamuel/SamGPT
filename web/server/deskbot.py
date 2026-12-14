@@ -172,6 +172,27 @@ def get_robot(ip: str) -> dict | None:
     return {**r, "busy": pres.get("busy")}
 
 
+def build_prompt(ip: str, robot: dict, spec: dict, identity_for, summaries) -> tuple[list[dict], list[dict], int]:
+    """What the model gets: the instructions (plus any summary), then every message since the summary
+    exactly as it was first sent. Returns (prompt, the turns as stored, how many the summary covers)."""
+    turns = [{"role": m["role"], "content": m["content"]} for m in robot["messages"]]
+    summary = summaries.get(f"d:{ip}", turns)
+    covered = summary["covers"] if summary else 0
+    sysmsg = system_prompt(spec, identity_for(spec), robot)
+    if summary:
+        sysmsg += ("\n\nEarlier conversations with this robot, summarised (you can no longer see them "
+                   "in full):\n" + summary["text"])
+    as_sent = [{"role": m["role"], "content": m.get("sent") or m.get("raw") or m["content"]}
+               for m in robot["messages"]]
+    return [{"role": "system", "content": sysmsg}] + as_sent[covered:], turns, covered
+
+
+def slot_for(ip: str) -> str:
+    """The model keeps each robot's saved state under this name, so a dashboard chat in between
+    doesn't make the robot's next question start from scratch (see qwen4_model.prepare_state)."""
+    return f"d:{ip}"
+
+
 def forget_robot(ip: str, by: str) -> bool:
     """Forget the conversation; keep what the owner set up (its name and personality)."""
     p = _path(ip)
@@ -269,9 +290,10 @@ def make_app(*, manager, summaries, identity_for, maybe_summarise, publish) -> F
                              for m in r["messages"][-max(1, min(limit, 500)):]]}
 
     @app.delete("/deskbot/history")
-    def forget(request: Request):
+    async def forget(request: Request):
         ip = robot_ip(request)
         forget_robot(ip, "robot")
+        await manager.drop_slot(slot_for(ip))
         return {"robot": ip, "cleared": True}
 
     @app.post("/deskbot")
@@ -299,21 +321,14 @@ def make_app(*, manager, summaries, identity_for, maybe_summarise, publish) -> F
                                           "sent": stamped(body.message.strip()), "t": round(time.time())})
                 p["pending"] = robot["messages"][-1]
                 _emit("ask", robot=ip, name=robot.get("name"), text=body.message.strip())
-                turns = [{"role": m["role"], "content": m["content"]} for m in robot["messages"]]
                 key = f"d:{ip}"
-                summary = summaries.get(key, turns)
-                covered = summary["covers"] if summary else 0
-                sysmsg = system_prompt(spec, identity_for(spec), robot)
-                if summary:
-                    sysmsg += ("\n\nEarlier conversations with this robot, summarised (you can no longer see them "
-                               "in full):\n" + summary["text"])
-                as_sent = [{"role": m["role"], "content": m.get("sent") or m.get("raw") or m["content"]}
-                           for m in robot["messages"]]
-                prompt = [{"role": "system", "content": sysmsg}] + as_sent[covered:]
+                prompt, turns, covered = build_prompt(ip, robot, spec, identity_for, summaries)
+                sysmsg = prompt[0]["content"]
                 answer, stats, ctx, error, used = [], None, None, None, []
                 try:
                     async for ev in webtools.reply_with_tools(manager, MODEL_ID, prompt, reasoning,
-                                                              min(cfg["temperature"], 0.8), max_tokens):
+                                                              min(cfg["temperature"], 0.8), max_tokens,
+                                                              slot=slot_for(ip)):
                         if ev["type"] == "tool_call":
                             used.append(ev["label"])
                             p["busy"] = "searching"
@@ -353,6 +368,11 @@ def make_app(*, manager, summaries, identity_for, maybe_summarise, publish) -> F
                     save(robot)
                     if reply and ctx and stats:
                         maybe_summarise(key, turns, reply, covered, ctx, stats, len(sysmsg))
+                    if reply:
+                        # While the robot isn't asking, read the start of its next prompt (everything so far)
+                        # and keep that in RAM, so its next question only needs the question itself read.
+                        nxt, _, _ = build_prompt(ip, robot, spec, identity_for, summaries)
+                        asyncio.create_task(manager.prepare_slot(MODEL_ID, slot_for(ip), nxt, reasoning))
                     store.log_event("deskbot", "A desk robot asked the model" + (f" ({error})" if error else ""),
                                     robot=ip, name=robot.get("name"))
                     p["busy"], p["pending"], p["last_seen"] = None, None, time.time()

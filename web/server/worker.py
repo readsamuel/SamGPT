@@ -3,7 +3,10 @@
     python -m server.worker MODEL_ID '{"cpu_moe_layers": 26, ...}'
 
 Talks JSON lines over stdin/stdout:
-    in:  {"op": "generate", "id": "...", "messages": [...], "reasoning": "off", "temperature": 1.0, "max_tokens": 2048}
+    in:  {"op": "generate", "id": "...", "messages": [...], "reasoning": "off", "temperature": 1.0, "max_tokens": 2048,
+          "slot": "d:100.64.1.2" (optional: keep this conversation's saved state, see qwen4_model)}
+         {"op": "prepare", "slot": "...", "messages": [...], "reasoning": "off"}   (read ahead, keep under slot)
+         {"op": "drop_slot", "slot": "..."}
          {"op": "cancel", "id": "..."}
          {"op": "shutdown"}
     out: {"event": "loading"} ... {"event": "ready", "load_seconds": 23.1}
@@ -58,10 +61,17 @@ class LlamaCppBackend:
         fitted = self.m.fit_messages(self.llm, messages, budget, effort)
         return fitted, self.m.count_tokens(self.llm, fitted, effort), budget, self.n_ctx
 
-    def generate(self, messages, reasoning, temperature, max_tokens, stats):
+    def generate(self, messages, reasoning, temperature, max_tokens, stats, slot=None):
         effort = reasoning if reasoning in self.m.EFFORTS else "off"
         return self.m.generate(self.llm, messages, effort=effort, max_tokens=max_tokens,
-                               temperature=temperature, stats=stats)
+                               temperature=temperature, stats=stats, slot=slot)
+
+    def prepare(self, slot, messages, reasoning):
+        effort = reasoning if reasoning in self.m.EFFORTS else "off"
+        return self.m.prepare_state(self.llm, slot, messages, effort)
+
+    def drop(self, slot):
+        self.m.drop_state(self.llm, slot)
 
 
 class TransformersBackend:
@@ -77,7 +87,7 @@ class TransformersBackend:
         fitted = self.m.fit_messages(self.tok, messages, self.max_context, think)
         return fitted, self.m.count_tokens(self.tok, fitted, think), self.max_context, self.max_context + max_tokens
 
-    def generate(self, messages, reasoning, temperature, max_tokens, stats):
+    def generate(self, messages, reasoning, temperature, max_tokens, stats, slot=None):
         think = reasoning not in (None, "off")
         return self.m.generate(self.model, self.tok, messages, think=think, max_new_tokens=max_tokens,
                                temperature=temperature, stats=stats)
@@ -121,6 +131,18 @@ def main() -> None:
         msg = jobs.get()
         if msg.get("op") == "shutdown":
             break
+        if msg.get("op") == "drop_slot":
+            if hasattr(backend, "drop"):
+                backend.drop(msg["slot"])
+            continue
+        if msg.get("op") == "prepare":
+            if hasattr(backend, "prepare"):
+                try:
+                    info = backend.prepare(msg["slot"], msg["messages"], msg.get("reasoning", "off"))
+                    print(f"prepared slot {msg['slot']}: {info}", file=sys.stderr, flush=True)
+                except Exception:
+                    traceback.print_exc()
+            continue
         if msg.get("op") != "generate":
             continue
         rid = msg["id"]
@@ -131,7 +153,8 @@ def main() -> None:
             fitted, prompt_tokens, budget, window = backend.fit(msg["messages"], msg.get("reasoning", "off"), max_tokens)
             send(event="context", id=rid, prompt_tokens=prompt_tokens, budget=budget, window=window,
                  max_tokens=max_tokens, dropped=len(msg["messages"]) - len(fitted))
-            gen = backend.generate(fitted, msg.get("reasoning", "off"), msg.get("temperature"), max_tokens, stats)
+            gen = backend.generate(fitted, msg.get("reasoning", "off"), msg.get("temperature"), max_tokens, stats,
+                                   slot=msg.get("slot"))
             for kind, text in gen:
                 if rid in cancelled:
                     was_cancelled = True
@@ -151,6 +174,7 @@ def main() -> None:
             "prompt_tokens": stats.get("prompt_tokens"),
             "cache_prefix": stats.get("cache_prefix"), "cache_held": stats.get("cache_held"),
             "cache_diff": stats.get("cache_diff"),
+            "cache_restored": stats.get("cache_restored"), "restore_ms": stats.get("restore_ms"),
             "completion_tokens": tokens,
             "ttft": round((first or end) - start, 3),
             "seconds": round(end - start, 2),

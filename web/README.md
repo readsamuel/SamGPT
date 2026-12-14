@@ -169,11 +169,19 @@ So prompts are only ever added to:
 
 Each reply's stats show `cache_prefix` (tokens reused) and `cache_held` (tokens the saved work held). If they don't match, `cache_diff` shows where the prompts first differed.
 
+### Each robot keeps its own saved state
+
+llama.cpp holds just one saved state, so a dashboard chat between two robot questions would replace the robot's. To prevent that, each robot gets a reserved copy in RAM:
+- **After each robot reply,** while the model is free, the worker reads the robot's conversation so far (as its next prompt will start) and keeps a copy of the result. This takes about 0.2 s, or about 2 s after a reply that used web tools, because the search results aren't part of the next prompt.
+- **On the robot's next question,** if something else has used the model since, that copy is put back (about 15 ms) instead of re-reading the whole conversation.
+
+A copy is about 90 MB of RAM. Up to 6 robots are kept, the least recently used dropped first. Copies are dropped when a robot's conversation is cleared, and all of them go when the model is unloaded. When a copy is used, the reply's stats show `cache_restored` (tokens) and `restore_ms`; the worker log (`data/logs/<model>.log`) has a `prepared slot` line for each read-ahead.
+
 A full re-read still happens:
-- when you switch to a different conversation or robot (only one saved state is kept);
+- for a robot's first question after the model loads;
+- when you switch between dashboard chats (only robots get reserved copies);
 - when a long conversation is summarised;
-- when you edit the personality or switch Web on or off;
-- after a reply that used web tools.
+- when you edit the personality or switch Web on or off.
 
 ## Startup
 

@@ -301,9 +301,10 @@ class Manager:
 
     # ---- generation ----
     async def generate(self, model_id: str, messages: list[dict], reasoning: str, temperature: float | None,
-                       max_tokens: int | None) -> AsyncIterator[dict]:
+                       max_tokens: int | None, slot: str | None = None) -> AsyncIterator[dict]:
         """Load the model if needed, then stream its reply as events:
-        status, reasoning/content tokens, then done (with stats) or error."""
+        status, reasoning/content tokens, then done (with stats) or error.
+        slot: keep this conversation's saved state in RAM between turns (llama.cpp models only)."""
         if self.ready_model != model_id:
             name = registry.MODELS[model_id]["name"]
             yield {"type": "status", "status": "loading", "model": model_id,
@@ -333,7 +334,8 @@ class Manager:
             finished = False
             try:
                 await self._send(op="generate", id=rid, messages=messages, reasoning=reasoning,
-                                 temperature=temperature, max_tokens=max_tokens)
+                                 temperature=temperature, max_tokens=max_tokens,
+                                 **({"slot": slot} if slot else {}))
                 yield {"type": "status", "status": "generating", "model": model_id}
                 while True:
                     msg = await q.get()
@@ -359,6 +361,16 @@ class Manager:
                 self.pending.pop(rid, None)
                 self.last_used = time.time()
                 self._set(active=None)
+
+    async def prepare_slot(self, model_id: str, slot: str, messages: list[dict], reasoning: str) -> None:
+        """Have the model read `messages` (the start of a conversation's next prompt) now, while it's free,
+        and keep the result under `slot`. Queued in the worker behind anything already sent to it."""
+        if self.ready_model == model_id:
+            await self._send(op="prepare", slot=slot, messages=messages, reasoning=reasoning)
+
+    async def drop_slot(self, slot: str) -> None:
+        """Forget a slot's saved state (if the model holding it is loaded)."""
+        await self._send(op="drop_slot", slot=slot)
 
     async def stop_generation(self) -> bool:
         if self.state["active"]:

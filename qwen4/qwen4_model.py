@@ -154,10 +154,101 @@ def fit_messages(llm, messages: list[dict], max_tokens: int, effort: str = "off"
     return system + turns
 
 
+# ---- reserved saved states ----
+# llama.cpp holds one saved state (the last prompt + reply), and Qwen4 can only reuse it when the
+# next prompt carries straight on from it (3 of every 4 layers are recurrent and can't rewind).
+# Something else in between (a dashboard chat) replaces it, and the next question has to be read
+# from the start. A "slot" keeps its own copy in RAM: after each reply, prepare_state() reads the
+# conversation so far, as the next prompt will start, while the model is free, and keeps the result;
+# generate() puts it back when the next prompt in that slot carries on from it.
+MAX_SLOTS = 6                 # least recently used copies beyond this are dropped
+MAX_SLOT_BYTES = 3 * 2**30    # and beyond this much RAM in all
+
+
+def _slots(llm) -> dict:
+    if not hasattr(llm, "_slots"):
+        llm._slots = {}       # slot -> (tokens, ctypes buffer, bytes used); insertion order = LRU
+    return llm._slots
+
+
+def _keep(llm, slot: str) -> int:
+    """Copy the live state (sequence 0) into RAM under `slot`. Returns its size in bytes."""
+    ctx = llm._ctx.ctx
+    size = llama_lib.llama_state_seq_get_size(ctx, 0)
+    buf = (ctypes.c_uint8 * size)()
+    used = llama_lib.llama_state_seq_get_data(ctx, buf, size, 0)
+    slots = _slots(llm)
+    slots.pop(slot, None)
+    if used:
+        slots[slot] = (list(llm._input_ids[:llm.n_tokens]), buf, used)
+    while len(slots) > MAX_SLOTS or sum(u for _, _, u in slots.values()) > MAX_SLOT_BYTES:
+        slots.pop(next(iter(slots)))
+    return used
+
+
+def prefix_tokens(llm, messages: list[dict], effort: str = "off") -> list[int]:
+    """The tokens the next prompt will start with, once a user message is added after `messages`:
+    the rendered conversation up to where that message's turn would begin."""
+    text = render(llm, messages + [{"role": "user", "content": "\x01"}], effort)
+    text = text[:text.rindex("<|im_start|>user")]
+    return llm.tokenize(text.encode(), add_bos=False, special=True)
+
+
+def prepare_state(llm, slot: str, messages: list[dict], effort: str = "off") -> dict:
+    """Read the start of a conversation's next prompt now (reusing whatever already matches it)
+    and keep the result under `slot`, so its next turn only has to read the new message."""
+    with gpu_lock:
+        start = time.time()
+        tokens = prefix_tokens(llm, messages, effort)
+        held = list(llm._input_ids[:llm.n_tokens])
+        same = next((k for k, (x, y) in enumerate(zip(held, tokens)) if x != y), min(len(held), len(tokens)))
+        restored = _restore(llm, slot, tokens, same)
+        if restored:
+            same = restored
+        elif same < llm.n_tokens:
+            # Recurrent layers can't rewind part-way: if this fails, start again from nothing.
+            if llm._ctx.kv_cache_seq_rm(-1, same, -1):
+                llm.n_tokens = same
+            else:
+                llm.reset()
+                same = 0
+        if same < len(tokens):
+            llm.eval(tokens[same:])
+        used = _keep(llm, slot)
+        return {"tokens": len(tokens), "reused": same, "restored": restored, "mb": round(used / 2**20, 1),
+                "ms": round((time.time() - start) * 1000)}
+
+
+def drop_state(llm, slot: str) -> None:
+    with gpu_lock:
+        _slots(llm).pop(slot, None)
+
+
+def _restore(llm, slot: str, prompt: list[int], same: int) -> int:
+    """Put the slot's copy back if the prompt carries on from it and it's more than is live now.
+    Returns how many tokens it restored (0 if it didn't). Called with gpu_lock held."""
+    saved = _slots(llm).get(slot)
+    if not saved:
+        return 0
+    tokens, buf, used = saved
+    k = len(tokens)
+    if k <= same or k >= len(prompt) or prompt[:k] != tokens:
+        return 0
+    if not llama_lib.llama_state_seq_set_data(llm._ctx.ctx, buf, used, 0):
+        _slots(llm).pop(slot, None)
+        llm.reset()
+        return 0
+    llm.input_ids[:k] = tokens
+    llm.n_tokens = k
+    llm._requires_eval = True   # its logits aren't live: generate() decodes the rest of the prompt first
+    _slots(llm)[slot] = _slots(llm).pop(slot)   # most recently used
+    return k
+
+
 # ---- generation ----
 def generate(llm, messages: list[dict], effort: str = "off", max_tokens: int | None = None,
              temperature: float | None = None, seed: int | None = None,
-             stats: dict | None = None) -> Iterator[tuple[str, str]]:
+             stats: dict | None = None, slot: str | None = None) -> Iterator[tuple[str, str]]:
     """Stream a reply as ("reasoning" | "content", text) pieces."""
     if effort not in EFFORTS:
         raise ValueError(f"effort must be one of {EFFORTS}")
@@ -170,9 +261,13 @@ def generate(llm, messages: list[dict], effort: str = "off", max_tokens: int | N
         # how much of the previous prompt + reply (llama.cpp's saved state) this prompt starts with
         held = list(llm._input_ids[:llm.n_tokens])
         same = next((k for k, (x, y) in enumerate(zip(held, prompt)) if x != y), min(len(held), len(prompt)))
+        t0 = time.time()
+        restored = _restore(llm, slot, prompt, same) if slot else 0
         if stats is not None:
-            stats.update(cache_prefix=same, cache_held=len(held))
-            if same < len(held):   # where it stopped matching, for debugging
+            stats.update(cache_prefix=max(same, restored), cache_held=restored or len(held))
+            if restored:
+                stats.update(cache_restored=restored, restore_ms=round((time.time() - t0) * 1000))
+            elif same < len(held):   # where it stopped matching, for debugging
                 stats["cache_diff"] = [llm.detokenize(held[max(0, same - 3):same + 4], special=True).decode(errors="replace"),
                                        llm.detokenize(prompt[max(0, same - 3):same + 4], special=True).decode(errors="replace")]
         if seed is not None:
