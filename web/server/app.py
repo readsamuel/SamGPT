@@ -6,6 +6,7 @@ The Next.js UI proxies /api/* here, so this only needs to listen on localhost.
 import asyncio
 import json
 import time
+import uuid
 from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -14,7 +15,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from server import registry, store, system
+from server import registry, roundtable, store, system
 from server.helpers import Helpers
 from server.knowledge import TITLE_PROMPT, ChatIndex, Memory, Summaries, chat_turns, clean_title, fold_point
 from server.manager import LoadError, Manager
@@ -326,6 +327,14 @@ class ChatBody(BaseModel):
     session_id: str | None = None        # incognito chats: identifies the chat for its RAM-only summary
 
 
+def identity_for(spec: dict) -> str:
+    """Always say which model this is: without it, Qwen models often claim to be another vendor's assistant."""
+    return (spec.get("identity") or f"You are {spec['name']}.") + (
+        " You are running locally on the user's own computer through their private dashboard. "
+        "You are not Claude, ChatGPT, Gemini or any other company's assistant; if asked what you are, "
+        "say you are this model.")
+
+
 @app.post("/api/chat")
 async def chat(body: ChatBody, request: Request):
     settings = store.load_settings()
@@ -337,12 +346,7 @@ async def chat(body: ChatBody, request: Request):
     history_msgs = chat_turns(body.messages)
     if not history_msgs or history_msgs[-1]["role"] != "user":
         raise HTTPException(400, "the last message must be from the user")
-    # always say which model this is: without it, Qwen models often claim to be another vendor's assistant
-    identity = spec.get("identity") or f"You are {spec['name']}."
-    identity += (" You are running locally on the user's own computer through their private dashboard. "
-                 "You are not Claude, ChatGPT, Gemini or any other company's assistant; if asked what you are, "
-                 "say you are this model.")
-    system_prompt = identity + "\n\n" + (settings["system_prompt"] or BASE_PROMPT) + \
+    system_prompt = identity_for(spec) + "\n\n" + (settings["system_prompt"] or BASE_PROMPT) + \
         f"\n\nCurrent date and time: {datetime.now().strftime('%A %d %B %Y, %H:%M')}."
     # memory: never in incognito chats
     use_memory = settings["memory_enabled"] and not body.incognito
@@ -441,3 +445,113 @@ def maybe_summarise(key: str, turns: list[dict], reply: str, covered: int, ctx: 
 @app.post("/api/chat/stop")
 async def stop():
     return {"stopped": await manager.stop_generation()}
+
+
+# ---- roundtable: several personas, played by the loaded model in turn ----
+class PersonaBody(BaseModel):
+    id: str | None = None
+    name: str
+    role: str = ""
+    icon: str = "UserRound"
+    color: str = "#3291ff"
+    prompt: str = ""
+
+
+class RoundtableBody(BaseModel):
+    task: str
+    seats: list[PersonaBody]
+    model: str | None = None
+    max_turns: int = 8
+    reasoning: str | None = None
+
+
+class SayBody(BaseModel):
+    text: str
+
+
+@app.get("/api/personas")
+def personas():
+    return roundtable.all_personas()
+
+
+@app.post("/api/personas")
+def save_persona(body: PersonaBody):
+    return roundtable.save_persona(body.model_dump())
+
+
+@app.delete("/api/personas/{pid}")
+def delete_persona(pid: str):
+    if not roundtable.delete_persona(pid):
+        raise HTTPException(404, "no such persona of yours")
+    return {"deleted": pid}
+
+
+@app.post("/api/roundtable")
+async def roundtable_run(body: RoundtableBody):
+    settings = store.load_settings()
+    model_id = body.model or manager.ready_model or settings["default_model"]
+    if model_id not in registry.MODELS:
+        raise HTTPException(400, f"unknown model {model_id!r}")
+    task = body.task.strip()
+    if not task:
+        raise HTTPException(400, "give the table a task")
+    seats, seen = [], set()
+    for p in body.seats[:roundtable.MAX_SEATS]:
+        p = roundtable.clean_persona(p.model_dump())
+        if p["id"] not in seen:
+            seen.add(p["id"])
+            seats.append(p)
+    if len(seats) < 2:
+        raise HTTPException(400, "seat at least two personas")
+    spec, cfg = registry.MODELS[model_id], settings["model_config"][model_id]
+    reasoning = body.reasoning if body.reasoning in spec["reasoning"] else spec["default_reasoning"]
+    rid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+
+    async def stream():
+        async for ev in roundtable.run(manager, rid=rid, model_id=model_id, identity=identity_for(spec), seats=seats,
+                                       task=task[:6000], max_turns=max(2, min(30, body.max_turns)),
+                                       reasoning=reasoning, temperature=cfg["temperature"],
+                                       save=settings["save_conversations"]):
+            yield sse(ev)
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@app.post("/api/roundtable/{rid}/say")
+def roundtable_say(rid: str, body: SayBody):
+    text = body.text.strip()[:4000]
+    if not roundtable.runs.live(rid):
+        raise HTTPException(404, "that roundtable isn't running")
+    if text:
+        roundtable.runs.inbox[rid].append(text)
+    return {"queued": bool(text)}
+
+
+@app.post("/api/roundtable/{rid}/stop")
+async def roundtable_stop(rid: str):
+    if not roundtable.runs.live(rid):
+        return {"stopped": False}
+    roundtable.runs.stopping.add(rid)
+    if rid in roundtable.runs.generating:
+        await manager.stop_generation()
+    return {"stopped": True}
+
+
+@app.get("/api/roundtables")
+def roundtables():
+    return roundtable.list_runs()
+
+
+@app.get("/api/roundtables/{rid}")
+def get_roundtable(rid: str):
+    r = roundtable.get_run(rid)
+    if r is None:
+        raise HTTPException(404, "no such roundtable")
+    return r
+
+
+@app.delete("/api/roundtables/{rid}")
+def delete_roundtable(rid: str):
+    if not roundtable.delete_run(rid):
+        raise HTTPException(404, "no such roundtable")
+    return {"deleted": rid}

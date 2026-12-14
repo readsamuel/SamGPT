@@ -1,6 +1,6 @@
 "use client";
 
-import { EyeOff, Gauge, PanelLeftOpen } from "lucide-react";
+import { EyeOff, Gauge, PanelLeftOpen, Users } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -15,7 +15,7 @@ import { ContextMeter, type MeterState } from "./context-meter";
 import { MessageView } from "./message";
 import { ModelPicker } from "./model-picker";
 
-type Phase = "loading" | "queued" | "thinking" | "generating" | null;
+export type Phase = "loading" | "queued" | "thinking" | "generating" | null;
 
 // crypto.randomUUID() only exists on https/localhost pages; the dashboard is plain http over Tailscale
 function newId() {
@@ -356,6 +356,11 @@ export function ChatApp() {
                   <EyeOff className="h-4 w-4" /> <span className="hidden md:inline">Incognito</span>
                 </button>
               </Tooltip>
+              <Tooltip label="Roundtable: several personas work on a task together">
+                <Link href="/roundtable" className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-subtle transition-colors hover:bg-surface-3 hover:text-foreground">
+                  <Users className="h-4 w-4" /> <span className="hidden md:inline">Roundtable</span>
+                </Link>
+              </Tooltip>
               <Tooltip label="Admin: models, system and settings">
                 <Link href="/admin" className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13px] text-subtle transition-colors hover:bg-surface-3 hover:text-foreground">
                   <Gauge className="h-4 w-4" /> <span className="hidden md:inline">Admin</span>
@@ -431,7 +436,7 @@ export function ChatApp() {
   );
 }
 
-function StatusPill({ names, phase, liveTps }: { names: Record<string, string>; phase: Phase; liveTps: number | null }) {
+export function StatusPill({ names, phase, liveTps }: { names: Record<string, string>; phase: Phase; liveTps: number | null }) {
   const { state, connected } = useLive();
   const loading = state?.status === "loading";
   const now = useNow(loading);
