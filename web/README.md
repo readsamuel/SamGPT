@@ -103,7 +103,15 @@ Desk robots call the model at `http://100.97.9.97:8101/deskbot`:
 - **Tailscale only:** it answers only callers with a Tailscale address (100.64.0.0/10). Everyone else gets 403, and a Hyper-V firewall rule (`SamGPT-Deskbot`) also blocks port 8101 from your home network.
 - **One conversation per robot:** each robot is identified by its Tailscale IP and keeps its own conversation. The IP comes from the network connection, not from a header, so one robot can't read or write another's conversation.
 
-**What the model is told.** It's the assistant inside a desk robot. Its replies are spoken aloud, so they're short and in plain text, with no Markdown, lists, emoji or links. It's also told it has no internet or real timers, and that it remembers this robot's earlier conversations. Any Markdown that slips through is removed before the reply is saved or returned.
+**Personality.** In **Admin → Robots → Personality** you can write your own points, for example "dry humour", "calls me boss" or "loves space facts":
+- **Every robot:** one box applies to all robots. It's saved in `settings.json` as `deskbot_personality`.
+- **One robot:** a second box adds points for the selected robot. They're saved in that robot's file, and where they disagree with the points for every robot, these win.
+- **When it applies:** changes take effect from the next question, with no restart.
+- **Preview:** "See what the model gets" shows the exact instructions the model will get.
+- **Clearing a conversation** keeps the robot's name and personality.
+- **The built-in reply rules** (below) always stay underneath your points, so a personality can't make the robot start reading out Markdown, lists or links.
+
+**What the model is told.** It's the assistant inside a desk robot. Its replies are spoken aloud, so they're short and in plain text, with no Markdown, lists, emoji or links. It's also told it has no internet or real timers, and that it remembers this robot's earlier conversations. Any Markdown, links or emoji that slip through are removed before the reply is saved or returned.
 
 | Call | What it does |
 |---|---|
@@ -123,6 +131,13 @@ curl -X POST http://100.97.9.97:8101/deskbot -H 'content-type: application/json'
 - **Where they're stored:** in `data/deskbot/`. They aren't shown in the dashboard's chat list or memory, and they don't feed the user memory.
 - **Watching them live:** the dashboard's **Admin → Robots** tab shows which robots are online and what they're doing (thinking, searching or replying), with each robot's conversation as it streams in. Its connection log lists every call, including refused ones from outside Tailscale. The online status and the log are kept only in memory and reset when the server restarts.
 - **Seeing the robots:** the dashboard can list them, with their address, name, message count and last call, at `GET /api/deskbot/robots`. That address is available only through the dashboard (port 3000), not on port 8101.
+  The personality settings use these addresses, also only through the dashboard:
+
+  | Call | What it does |
+  |---|---|
+  | `GET`/`PUT /api/deskbot/personality` `{"text": "…"}` | The points for every robot |
+  | `PUT /api/deskbot/robots/{ip}/personality` `{"text": "…"}` | One robot's extra points |
+  | `GET /api/deskbot/prompt?ip=…` | The exact instructions that robot's next question will be sent with |
 
 ## What is saved
 

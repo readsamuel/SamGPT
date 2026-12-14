@@ -3,12 +3,13 @@
 // The Robots tab: desk robots calling the deskbot endpoint, live. Which robots are online, what
 // they're doing right now, each one's conversation (replies stream in as the model writes them),
 // and a log of every call, including refused ones from outside the Tailscale network.
-import { Bot, Check, Copy, Globe, Mic, ShieldAlert, Trash2 } from "lucide-react";
+import { Bot, Check, Copy, Globe, Mic, ShieldAlert, Sparkles, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type DeskbotActivity, type DeskbotEvent, type DeskbotOverview, type DeskbotRecord, type DeskbotRobot } from "@/lib/api";
 import { clockTime, cn, timeAgo } from "@/lib/utils";
 import { useLive } from "../live-provider";
 import { Badge, Button, Card, StatusDot } from "../ui";
+import { PersonalityCard } from "./personality-card";
 
 const HOST = "100.97.9.97";
 const LOG_MAX = 120;
@@ -143,7 +144,10 @@ export function RobotsPanel() {
                     <span className="absolute -bottom-0.5 -right-0.5"><StatusDot tone={r.busy ? "blue" : on ? "green" : "gray"} pulse={!!r.busy} /></span>
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[13px] font-medium text-foreground">{r.name ?? "Unnamed robot"}</div>
+                    <div className="flex items-center gap-1.5 truncate text-[13px] font-medium text-foreground">
+                      {r.name ?? "Unnamed robot"}
+                      {r.personality && <Sparkles className="h-3 w-3 shrink-0 text-[#b9a3ff]" aria-label="Has its own personality" />}
+                    </div>
                     <div className="truncate font-mono text-[11px] text-subtle">{r.ip}</div>
                   </div>
                   <div className="shrink-0 text-right text-[11px]">
@@ -188,6 +192,9 @@ export function RobotsPanel() {
           </div>
         </Card>
       </div>
+
+      <PersonalityCard robot={robot} robotPersonality={record?.ip === robot?.ip ? record?.personality : undefined}
+        onRobotSaved={() => { if (selected) loadRecord(selected); loadOverview(); }} />
 
       <ConnectionLog log={log} robots={robots} />
     </div>

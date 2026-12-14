@@ -494,6 +494,41 @@ def deskbot_robots():
             "robots": deskbot.list_robots(), "activity": list(deskbot.activity)[-60:]}
 
 
+class PersonalityBody(BaseModel):
+    text: str = ""
+
+
+@app.get("/api/deskbot/personality")
+def deskbot_personality():
+    return {"default": store.load_settings()["deskbot_personality"], "rules": deskbot.ROBOT_PROMPT,
+            "max_chars": deskbot.PERSONALITY_CHARS}
+
+
+@app.put("/api/deskbot/personality")
+def deskbot_set_personality(body: PersonalityBody):
+    s = store.load_settings()
+    s["deskbot_personality"] = body.text.strip()[:deskbot.PERSONALITY_CHARS]
+    store.save_settings(s)
+    store.log_event("deskbot", "The desk robots' personality was changed")
+    return {"default": s["deskbot_personality"]}
+
+
+@app.put("/api/deskbot/robots/{ip}/personality")
+def deskbot_set_robot_personality(ip: str, body: PersonalityBody):
+    if not deskbot.valid(ip):
+        raise HTTPException(400, "not a Tailscale address")
+    r = deskbot.set_robot_personality(ip, body.text)
+    store.log_event("deskbot", "A desk robot's personality was changed", robot=ip)
+    return {"ip": ip, "personality": r.get("personality")}
+
+
+@app.get("/api/deskbot/prompt")
+def deskbot_prompt(ip: str | None = None):
+    if ip and not deskbot.valid(ip):
+        raise HTTPException(400, "not a Tailscale address")
+    return deskbot.preview(ip, identity_for)
+
+
 @app.get("/api/deskbot/robots/{ip}")
 def deskbot_robot(ip: str):
     r = deskbot.get_robot(ip) if deskbot.valid(ip) else None

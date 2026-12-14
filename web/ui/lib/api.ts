@@ -239,6 +239,7 @@ export interface DeskbotRobot {
   summarised: number;
   busy: "thinking" | "searching" | "replying" | null;
   online: boolean;
+  personality?: boolean;
 }
 export interface DeskbotActivity {
   event: "seen" | "refused" | "ask" | "reply" | "status" | "waiting" | "cleared" | "tool";
@@ -272,4 +273,7 @@ export interface DeskbotRecord {
   messages: { role: "user" | "assistant"; content: string; t?: number; tools?: string[] }[];
   summary: { text: string; covers: number } | null;
   busy: "thinking" | "searching" | "replying" | null;
+  personality?: string | null;
 }
+export interface DeskbotPersonality { default: string; rules: string; max_chars: number }
+export interface DeskbotPrompt { prompt: string; messages_after: number }
