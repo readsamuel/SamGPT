@@ -325,7 +325,7 @@ def tool_message(name: str, result: dict) -> str:
 
 
 async def reply_with_tools(manager, model_id: str, prompt: list[dict], reasoning: str, temperature: float | None,
-                           max_tokens: int, rounds: int = MAX_ROUNDS) -> AsyncIterator[dict]:
+                           max_tokens: int, rounds: int = MAX_ROUNDS, slot: str | None = None) -> AsyncIterator[dict]:
     """manager.generate, plus tool rounds. Yields the usual events (content is only what the user should
     see), plus tool_call / tool_result. Only the last round's done event is passed on, with the token
     counts of every round added up."""
@@ -338,7 +338,7 @@ async def reply_with_tools(manager, model_id: str, prompt: list[dict], reasoning
             msgs[-1] = {**msgs[-1], "content": msgs[-1]["content"] + "\n\nDon't call any more tools: answer now with what you have."}
         vis, raw, done, failed, cut = _Visible(), [], None, False, False
         first_visible = True
-        async for ev in manager.generate(model_id, msgs, reasoning, temperature, max_tokens):
+        async for ev in manager.generate(model_id, msgs, reasoning, temperature, max_tokens, slot=slot):
             t = ev["type"]
             if t == "content":
                 raw.append(ev["text"])
