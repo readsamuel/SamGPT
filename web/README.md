@@ -169,19 +169,18 @@ So prompts are only ever added to:
 
 Each reply's stats show `cache_prefix` (tokens reused) and `cache_held` (tokens the saved work held). If they don't match, `cache_diff` shows where the prompts first differed.
 
-### Each robot keeps its own saved state
+### Each robot and chat keeps its own saved state
 
-llama.cpp holds just one saved state, so a dashboard chat between two robot questions would replace the robot's. To prevent that, each robot gets a reserved copy in RAM:
-- **After each robot reply,** while the model is free, the worker reads the robot's conversation so far (as its next prompt will start) and keeps a copy of the result. This takes about 0.2 s, or about 2 s after a reply that used web tools, because the search results aren't part of the next prompt.
-- **On the robot's next question,** if something else has used the model since, that copy is put back (about 15 ms) instead of re-reading the whole conversation.
+llama.cpp holds just one saved state, so switching to another chat, or a robot asking something in between, would replace it. To prevent that, each robot and each dashboard chat (saved or incognito) gets a reserved copy in RAM:
+- **After each reply,** while the model is free, the worker reads the conversation so far (as its next prompt will start) and keeps a copy of the result. This usually takes 0.1–0.3 s. It takes about 1–2 s when the next prompt can't carry on from what the model just did: after a reply that used web tools (the search results aren't sent again) or that reasoned (the thinking isn't sent again).
+- **On the next message,** if something else has used the model since, that copy is put back (about 15 ms) instead of re-reading the whole conversation.
 
-A copy is about 90 MB of RAM. Up to 6 robots are kept, the least recently used dropped first. Copies are dropped when a robot's conversation is cleared, and all of them go when the model is unloaded. When a copy is used, the reply's stats show `cache_restored` (tokens) and `restore_ms`; the worker log (`data/logs/<model>.log`) has a `prepared slot` line for each read-ahead.
+A copy is 70–100 MB for a short conversation and about 0.4 GB for a full 16k-token one. Up to 6 robots and 4 chats are kept, counted separately so chats can't push robots out, least recently used dropped first, and never more than 3 GB in all. A copy is dropped when its robot's conversation is cleared or its chat is deleted, and all of them go when the model is unloaded. When a copy is used, the reply's stats show `cache_restored` (tokens) and `restore_ms`; the worker log (`data/logs/<model>.log`) has a `prepared slot` line for each read-ahead.
 
 A full re-read still happens:
-- for a robot's first question after the model loads;
-- when you switch between dashboard chats (only robots get reserved copies);
+- for the first message in a conversation after the model loads, or once its copy has been dropped;
 - when a long conversation is summarised;
-- when you edit the personality or switch Web on or off.
+- when you change the reasoning level, switch Web on or off, or edit a robot's personality.
 
 ## Startup
 

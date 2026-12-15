@@ -161,8 +161,11 @@ def fit_messages(llm, messages: list[dict], max_tokens: int, effort: str = "off"
 # from the start. A "slot" keeps its own copy in RAM: after each reply, prepare_state() reads the
 # conversation so far, as the next prompt will start, while the model is free, and keeps the result;
 # generate() puts it back when the next prompt in that slot carries on from it.
-MAX_SLOTS = 6                 # least recently used copies beyond this are dropped
-MAX_SLOT_BYTES = 3 * 2**30    # and beyond this much RAM in all
+# How many copies each kind of slot (the part of its name before ":") keeps, least recently used dropped
+# first. Kinds are counted separately so that chats can't push the robots' copies out.
+MAX_SLOTS = {"d": 6, "c": 4}  # desk robots, dashboard chats
+MAX_SLOTS_OTHER = 2
+MAX_SLOT_BYTES = 3 * 2**30    # and no more than this much RAM in all (a 16k-token chat is ~0.4 GB)
 
 
 def _slots(llm) -> dict:
@@ -181,7 +184,11 @@ def _keep(llm, slot: str) -> int:
     slots.pop(slot, None)
     if used:
         slots[slot] = (list(llm._input_ids[:llm.n_tokens]), buf, used)
-    while len(slots) > MAX_SLOTS or sum(u for _, _, u in slots.values()) > MAX_SLOT_BYTES:
+    kind = slot.split(":", 1)[0]
+    same_kind = [s for s in slots if s.split(":", 1)[0] == kind]
+    for old in same_kind[:max(0, len(same_kind) - MAX_SLOTS.get(kind, MAX_SLOTS_OTHER))]:
+        slots.pop(old)
+    while len(slots) > 1 and sum(u for _, _, u in slots.values()) > MAX_SLOT_BYTES:
         slots.pop(next(iter(slots)))
     return used
 
