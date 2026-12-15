@@ -342,14 +342,21 @@ def rename(cid: str, body: dict):
 
 
 @app.delete("/api/conversations/{cid}")
-def delete(cid: str):
+async def delete(cid: str):
     deleted = store.delete_conversation(cid)
+    await manager.drop_slot(chat_slot(cid))
     index.remove(cid)
     forgot = memory.remove_source(cid)   # what was learned from a chat goes with it
     return {"deleted": deleted, "forgot": forgot}
 
 
 # ---- chat ----
+def chat_slot(key: str) -> str:
+    """The model keeps each chat's saved state under this name, so switching between chats (or a robot
+    asking something in between) doesn't make the chat's next message start from scratch."""
+    return f"c:{key}"
+
+
 class ChatBody(BaseModel):
     messages: list[dict]                 # the whole conversation so far, ending with the new user message
     model: str | None = None
@@ -458,8 +465,9 @@ async def chat(body: ChatBody, request: Request):
                    "memories": [{"id": m["id"], "text": m["text"]} for m in memories]})
         answer, thinking, stats, stopped, started, ctx, used = [], [], None, True, time.time(), None, []
         temperature, max_tokens = body.temperature or cfg["temperature"], body.max_tokens or cfg["max_tokens"]
-        events = (webtools.reply_with_tools(manager, model_id, prompt, reasoning, temperature, max_tokens) if web
-                  else manager.generate(model_id, prompt, reasoning, temperature, max_tokens))
+        slot = chat_slot(key) if key else None
+        events = (webtools.reply_with_tools(manager, model_id, prompt, reasoning, temperature, max_tokens, slot=slot)
+                  if web else manager.generate(model_id, prompt, reasoning, temperature, max_tokens, slot=slot))
         try:
             async for ev in events:
                 if ev["type"] == "tool_call":
@@ -481,6 +489,11 @@ async def chat(body: ChatBody, request: Request):
             reply = "".join(answer).strip()
             if ctx and stats and reply and key:
                 maybe_summarise(key, history_msgs, reply, covered, ctx, stats, len(system_prompt))
+            if reply and slot:
+                # While the user reads and types, read this chat as its next prompt will start (this prompt plus
+                # the reply as the browser will send it back) and keep that in RAM for the next message.
+                asyncio.create_task(manager.prepare_slot(model_id, slot, prompt + [{"role": "assistant", "content": reply}],
+                                                         reasoning))
             if convo is not None and (answer or thinking):
                 convo["messages"].append({
                     "role": "assistant", "content": reply, "reasoning": "".join(thinking).strip(),
