@@ -182,6 +182,16 @@ A full re-read still happens:
 - when a long conversation is summarised;
 - when you change the reasoning level, switch Web on or off, or edit a robot's personality.
 
+## Shutting the PC down
+
+**Shut down** in the admin page's header turns the PC off, after asking first:
+1. The server runs Windows' `shutdown.exe /s /t 20` (from WSL, as the normal user).
+2. Every open dashboard page shows a 20-second countdown with **Cancel**, which runs `shutdown.exe /a`.
+3. Six seconds before the end, the model and the CPU helpers are unloaded, so nothing is cut off mid-write.
+4. Windows shuts down, stopping WSL and these services with it.
+
+If you cancel after the model was unloaded, the same model (and the helpers) load again. The endpoints are `GET /api/power`, `POST /api/power/shutdown` and `POST /api/power/cancel`; the code is in `server/power.py` and `ui/components/power-control.tsx`. Turning the PC on again needs its power button.
+
 ## Startup
 
 Two systemd **user** services run inside WSL. Linger is enabled, so they start without anyone logging in to WSL:
