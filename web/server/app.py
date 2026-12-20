@@ -18,6 +18,7 @@ from pydantic import BaseModel
 import uvicorn
 
 from server import agent, deskbot, registry, roundtable, sandbox, store, system, webtools
+from server.power import Power, PowerError
 from server.helpers import Helpers
 from server.knowledge import TITLE_PROMPT, ChatIndex, Memory, Summaries, chat_turns, clean_title, fold_point
 from server.manager import LoadError, Manager
@@ -46,6 +47,8 @@ def publish(event: dict) -> None:
             q.put_nowait(event)
 
 
+power = Power(manager=manager, helpers=helpers, publish=publish,
+              log=lambda kind, message: store.log_event(kind, message))
 manager.listeners.append(lambda state: publish({"type": "state", "state": state}))
 helpers.listeners.append(lambda state: publish({"type": "helpers", "helpers": state}))
 
@@ -163,6 +166,8 @@ async def events(request: Request):
     async def stream():
         try:
             yield sse({"type": "state", "state": manager.snapshot()})
+            if power.at is not None:
+                yield sse({"type": "power", "power": power.snapshot()})
             if history:
                 yield sse({"type": "system", "system": history[-1]})
             while not await request.is_disconnected():
@@ -174,6 +179,36 @@ async def events(request: Request):
             subscribers.discard(q)
 
     return StreamingResponse(stream(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+# ---- the PC's power ----
+@app.get("/api/power")
+def power_state():
+    return power.snapshot()
+
+
+@app.post("/api/power/shutdown")
+async def power_shutdown():
+    try:
+        return await power.shutdown()
+    except PowerError as e:
+        raise HTTPException(500, str(e))
+
+
+@app.post("/api/power/cancel")
+async def power_cancel():
+    try:
+        result = await power.cancel()
+    except PowerError as e:
+        raise HTTPException(500, str(e))
+    was = result.pop("unloaded")
+    if was:   # cancelled after the model was unloaded: put things back as they were
+        if was["helpers"]:
+            asyncio.create_task(start_helpers())
+        if was["model"]:
+            with contextlib.suppress(LoadError):
+                manager.start_load(was["model"])
+    return result
 
 
 @app.get("/api/system")

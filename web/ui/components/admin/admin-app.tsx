@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api, type ActivityEvent, type Settings } from "@/lib/api";
 import { clockTime, cn, timeAgo } from "@/lib/utils";
 import { useLive } from "../live-provider";
+import { PowerButton } from "../power-control";
 import { Logo } from "../sidebar";
 import { Badge, Card, StatusDot, describeState } from "../ui";
 import { MemoryPanel } from "./memory-panel";
@@ -27,7 +28,7 @@ const TABS = [
 ];
 
 export function AdminApp() {
-  const { state, connected, models } = useLive();
+  const { state, connected, models, shutdown } = useLive();
   const [tab, setTab] = useState("overview");
   const [settings, setSettings] = useState<Settings | null>(null);
   const names = useMemo(() => Object.fromEntries(models.map((m) => [m.id, m.name])), [models]);
@@ -62,7 +63,8 @@ export function AdminApp() {
             <div className="ml-3 hidden items-center gap-2 rounded-full border border-border bg-surface px-3 py-1 text-xs text-muted sm:inline-flex">
               <StatusDot tone={d.tone} pulse={d.busy} /> {d.label}
             </div>
-            <Link href="/agent" className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[13px] text-muted transition-colors hover:bg-surface-3 hover:text-foreground">
+            <div className="ml-auto"><PowerButton /></div>
+            <Link href="/agent" className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[13px] text-muted transition-colors hover:bg-surface-3 hover:text-foreground">
               <Bot className="h-3.5 w-3.5" /> Agent
             </Link>
             <Link href="/roundtable" className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[13px] text-muted transition-colors hover:bg-surface-3 hover:text-foreground">
@@ -83,7 +85,7 @@ export function AdminApp() {
         </header>
 
         <main className="mx-auto max-w-6xl px-6 py-8">
-          {!connected && (
+          {!connected && !shutdown && (
             <div className="mb-4 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[13px] text-[#ffc961]">
               Can&apos;t reach the model server. It may be starting up. Retrying…
             </div>

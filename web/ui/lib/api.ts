@@ -277,3 +277,10 @@ export interface DeskbotRecord {
 }
 export interface DeskbotPersonality { default: string; rules: string; max_chars: number }
 export interface DeskbotPrompt { prompt: string; messages_after: number; stamp: string }
+
+// ---- the PC's power ----
+export interface PowerState {
+  pending: boolean;            // a shutdown has been started and not cancelled
+  at: number | null;           // when Windows shuts down (server time, seconds)
+  seconds_left: number | null;
+}

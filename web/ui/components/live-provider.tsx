@@ -3,7 +3,7 @@
 // One connection to the server's event stream (/api/events), shared by the whole app:
 // the model's state whenever it changes and a system reading every 2 seconds.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, type DeskbotEvent, type HelpersState, type ModelInfo, type ModelState, type SummaryEvent, type SystemSample } from "@/lib/api";
+import { api, type DeskbotEvent, type HelpersState, type ModelInfo, type ModelState, type PowerState, type SummaryEvent, type SystemSample } from "@/lib/api";
 
 interface Live {
   connected: boolean;
@@ -16,6 +16,10 @@ interface Live {
   chatsVersion: number;   // goes up when the server changes the chat list (e.g. the helper named a chat)
   summaryEvent: SummaryEvent | null;   // the latest news about a chat being summarised
   onDeskbot: (fn: (e: DeskbotEvent) => void) => () => void;   // every desk robot event, as it happens
+  // a PC shutdown in progress: deadline is when it happens, in this browser's clock (ms). Kept after
+  // the connection drops, so the page can say the PC has shut down rather than that it can't reach it.
+  shutdown: { deadline: number } | null;
+  setPower: (p: PowerState) => void;
 }
 
 const LiveContext = createContext<Live | null>(null);
@@ -30,6 +34,10 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
   const [helpers, setHelpers] = useState<HelpersState | null>(null);
   const [chatsVersion, setChatsVersion] = useState(0);
   const [summaryEvent, setSummaryEvent] = useState<SummaryEvent | null>(null);
+  const [shutdown, setShutdown] = useState<{ deadline: number } | null>(null);
+  const setPower = useCallback((p: PowerState) => {
+    setShutdown(p.pending ? { deadline: Date.now() + (p.seconds_left ?? 0) * 1000 } : null);
+  }, []);
   const lastModel = useRef<string | null | undefined>(undefined);
   const deskbotListeners = useRef(new Set<(e: DeskbotEvent) => void>());
   const onDeskbot = useCallback((fn: (e: DeskbotEvent) => void) => {
@@ -50,6 +58,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       api<{ history: SystemSample[] }>("/system").then((d) => setHistory(d.history.slice(-MAX_HISTORY))).catch(() => {});
       refreshModels();
       api<HelpersState>("/helpers").then(setHelpers).catch(() => {});
+      api<PowerState>("/power").then(setPower).catch(() => {});
       es = new EventSource("/api/events");
       es.onopen = () => setConnected(true);
       es.onmessage = (e) => {
@@ -66,6 +75,8 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
           setSummaryEvent(msg);
         } else if (msg.type === "deskbot") {
           for (const fn of deskbotListeners.current) fn(msg);
+        } else if (msg.type === "power") {
+          setPower(msg.power);
         } else if (msg.type === "conversations") {
           setChatsVersion((v) => v + 1);
         } else if (msg.type === "system") {
@@ -84,10 +95,10 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
     };
     connect();
     return () => { closed = true; clearTimeout(retry); es?.close(); };
-  }, [refreshModels]);
+  }, [refreshModels, setPower]);
 
-  const value = useMemo(() => ({ connected, state, system, history, models, refreshModels, helpers, chatsVersion, summaryEvent, onDeskbot }),
-    [connected, state, system, history, models, refreshModels, helpers, chatsVersion, summaryEvent, onDeskbot]);
+  const value = useMemo(() => ({ connected, state, system, history, models, refreshModels, helpers, chatsVersion, summaryEvent, onDeskbot, shutdown, setPower }),
+    [connected, state, system, history, models, refreshModels, helpers, chatsVersion, summaryEvent, onDeskbot, shutdown, setPower]);
   return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>;
 }
 

@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { LiveProvider } from "@/components/live-provider";
+import { PowerBanner } from "@/components/power-control";
 import { TooltipProvider } from "@/components/ui";
 import "./globals.css";
 
@@ -19,7 +20,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html lang="en" className={`${geistSans.variable} ${geistMono.variable} dark h-full antialiased`}>
       <body className="h-full overflow-hidden bg-background text-foreground">
         <LiveProvider>
-          <TooltipProvider>{children}</TooltipProvider>
+          <TooltipProvider>{children}<PowerBanner /></TooltipProvider>
         </LiveProvider>
       </body>
     </html>
